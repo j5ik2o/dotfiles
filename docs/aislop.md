@@ -1,10 +1,10 @@
 # aislop のチェック
 
 aislop の検査ロジックはこのリポジトリに持たない。j5ik2o/ci の `aislop/` に置く正本
-（`check-aislop.mjs` と `check-aislop.test.mjs`）を、タグ `aislop-check-v5` に版固定して参照する。
+（`check-aislop.mjs` と `check-aislop.test.mjs`）を、タグ `aislop-check-v6` に版固定して参照する。
 検査は `make done` と CI（`.github/workflows/nix-check.yml`）に組み込み済みで、他のゲートと同じ扱いで合否を決める。
 
-このドキュメントは、aislop 0.20.1 の固定、受け入れ一覧 `scripts/aislop-accepted.json`（v2 形式）と
+このドキュメントは、aislop 0.22.2 の固定、受け入れ一覧 `scripts/aislop-accepted.json`（v2 形式）と
 初回 scan の指摘の切り分け、ruff と knip の要否の結論を記録する。
 
 ## 仕組み
@@ -12,15 +12,15 @@ aislop の検査ロジックはこのリポジトリに持たない。j5ik2o/ci 
 - `scripts/aislop-check-bootstrap.mjs` は j5ik2o/ci の `aislop/bootstrap.mjs` の無編集の写しである。
   検査本体（`check-aislop.mjs`）はリポジトリに置かない。
 - `scripts/aislop-check-pin.json` が、正本の取得を SHA-256 で固定する。
-  `ref` はタグ `aislop-check-v5`、`files` はそのタグでの `check-aislop.mjs` と
-  `check-aislop.test.mjs` の SHA-256 である。取得したファイルがハッシュと一致しなければ、
+  `ref` はタグ `aislop-check-v6`、`files` はそのタグでの `check-aislop.mjs`・
+  `check-aislop.test.mjs`・`bootstrap.mjs` の SHA-256 である。取得したファイルがハッシュと一致しなければ、
   検査は失敗し、取得したファイルは検査に使わない。取得したファイルは利用者キャッシュ
   （既定 `~/.cache/aislop-check/<ref>/`、`XDG_CACHE_HOME` があればその配下、`AISLOP_CHECK_CACHE_DIR`
   で変更可。相対パスを指定した場合は絶対パスへ解決する）に置き、次回からはハッシュが合う限りそれを使う。
   リポジトリの外に置くのは、`npm ci` が `node_modules` を消すたびに検証済みキャッシュまで失わないようにするためで、
   あわせて取得した正本ファイルが aislop のスキャン対象に入らないようにするためでもある。
   解決後の置き場所がリポジトリの中になる場合は、書き込みの前に理由を出して失敗する。
-- `package.json` の `devDependencies` に `aislop` を `0.20.1` で固定している。範囲指定はしない。
+- `package.json` の `devDependencies` に `aislop` を `0.22.2` で固定している。範囲指定はしない。
   `package-lock.json` を追跡し、`npm ci` で依存を揃える。
 - `package.json` の `check:aislop` は `nix develop --command node scripts/aislop-check-bootstrap.mjs check`、
   `test:aislop` は `node scripts/aislop-check-bootstrap.mjs test` である。
@@ -100,6 +100,10 @@ scan した実測は、hallucinated-import が `config/pi/agent/extensions/conte
 `config/pi/agent/extensions/upstream-guard.ts` 1 件、`packages/dsh-tui-login.mjs` 4 件、
 `packages/dsh-tui-models.mjs` 3 件で計 10 件、severity 別では error 10・warning 22・info 1 だった。warning 22 件のうち 2 件は、devShell の ruff が
 `config/spark/namespace_relay.py` と `scripts/clean-commit-msg.py` に出す `python-formatting` である。
+
+上の記録は 0.20.1 での測りである。aislop 0.22.2 と `aislop-check-v6` に上げたときに、同じ条件で 0.20.1 と 0.22.2 の
+scan を並べると、どちらも error 10・warning 23・info 1、score 48 で、severity と 4 キーで比べた新旧の差は 0 件だった。
+warning は上の記録より 1 件多いが、0.20.1 でも同じ 23 件で、版による差ではない。0.22.2 で失敗したエンジンは無い。
 
 ## ruff と knip の判断
 
