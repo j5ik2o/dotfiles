@@ -76,7 +76,7 @@ const runBootstrap = (mode, { env } = {}) => {
 
 test("除外は .aislop/config.yml から読み、scan に --exclude を付けない", { skip: !hasAislop }, () => {
   const output = runBareScan();
-  assert.equal(output.cliVersion, "0.20.1");
+  assert.equal(output.cliVersion, "0.22.2");
   assert.ok(Array.isArray(output.diagnostics));
   const leaked = output.diagnostics.filter((item) => isExcluded(item.filePath));
   assert.deepEqual(leaked, [], "config.yml の除外で取り込み済みの指摘は出ない");

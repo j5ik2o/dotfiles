@@ -18,15 +18,16 @@ const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const readJson = (relativePath) => JSON.parse(readFileSync(join(repoRoot, relativePath), "utf8"));
 const readText = (relativePath) => readFileSync(join(repoRoot, relativePath), "utf8");
 
-// j5ik2o/ci aislop/bootstrap.mjs（aislop-check-v5）の SHA-256。AC1 の固定値。
+// j5ik2o/ci aislop/bootstrap.mjs（aislop-check-v6）の SHA-256。AC1 の固定値。
 const CANONICAL_BOOTSTRAP_SHA256 =
   "58a6946d3eb48733e8e2536ef0c5b9a91545c5fac5dd5a87114cc982b49c4ae5";
 
-// j5ik2o/ci aislop/ の ref と2ファイルの SHA-256。AC2 の固定値。
-const CANONICAL_REF = "aislop-check-v5";
+// j5ik2o/ci aislop/ の ref と3ファイルの SHA-256。AC2 の固定値。
+const CANONICAL_REF = "aislop-check-v6";
 const CANONICAL_FILES = {
-  "check-aislop.mjs": "c53e1b91dd45ead4bfdfd3dc4bbec794e2fd81b96857a90f7c5aaea414f8e30c",
-  "check-aislop.test.mjs": "95dda876c46cea1ca3be454d82be31080ecf9ff1f387d0a06ea014e5bc1c9130",
+  "check-aislop.mjs": "1eaa5b36136bf79669264fd53e04c694278c91558f4148d89542dec5d3e84e82",
+  "check-aislop.test.mjs": "f15430a1affbfba3bb96cd9a2fa5173f0eaf9849db1ed89fd2667c2436c9ac33",
+  "bootstrap.mjs": CANONICAL_BOOTSTRAP_SHA256,
 };
 
 const forbidden = [
@@ -54,7 +55,7 @@ test("起動役の写しは j5ik2o/ci の bootstrap.mjs と無編集で一致す
   assert.equal(digest, CANONICAL_BOOTSTRAP_SHA256, "脚本は正本とバイト一致する");
 });
 
-test("pin は ref と正本2ファイルのハッシュを固定する", () => {
+test("pin は ref と正本3ファイルのハッシュを固定する", () => {
   const pin = readPin(repoRoot);
   assert.equal(pin.ref, CANONICAL_REF);
   assert.equal(typeof pin.files, "object");
@@ -104,7 +105,7 @@ test("除外範囲は lint/vendored-paths.txt の root: と一致する", () => 
 
 test("package.json の devDependencies は aislop を固定版で宣言する", () => {
   const { devDependencies } = readJson("package.json");
-  assert.equal(devDependencies.aislop, "0.20.1");
+  assert.equal(devDependencies.aislop, "0.22.2");
 });
 
 test("package.json の scripts は check:aislop と test:aislop を bootstrap 経由で定義する", () => {
@@ -116,11 +117,11 @@ test("package.json の scripts は check:aislop と test:aislop を bootstrap �
   assert.equal(scripts["test:aislop"], "node scripts/aislop-check-bootstrap.mjs test");
 });
 
-test("package-lock.json は lockfileVersion 3 で aislop 0.20.1 を記録する", () => {
+test("package-lock.json は lockfileVersion 3 で aislop 0.22.2 を記録する", () => {
   const lock = readJson("package-lock.json");
   assert.equal(lock.lockfileVersion, 3);
-  assert.equal(lock.packages[""].devDependencies.aislop, "0.20.1");
-  assert.equal(lock.packages["node_modules/aislop"].version, "0.20.1");
+  assert.equal(lock.packages[""].devDependencies.aislop, "0.22.2");
+  assert.equal(lock.packages["node_modules/aislop"].version, "0.22.2");
   assert.equal(lock.packages["node_modules/aislop"].dev, true);
 });
 
