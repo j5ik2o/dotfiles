@@ -18,15 +18,15 @@ const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const readJson = (relativePath) => JSON.parse(readFileSync(join(repoRoot, relativePath), "utf8"));
 const readText = (relativePath) => readFileSync(join(repoRoot, relativePath), "utf8");
 
-// j5ik2o/ci aislop/bootstrap.mjs（aislop-check-v6）の SHA-256。AC1 の固定値。
+// j5ik2o/ci aislop/bootstrap.mjs（aislop-check-v8）の SHA-256。AC1 の固定値。
 const CANONICAL_BOOTSTRAP_SHA256 =
-  "58a6946d3eb48733e8e2536ef0c5b9a91545c5fac5dd5a87114cc982b49c4ae5";
+  "3b9687a00459eb4ee84148eb76350e1e9ddcefe82b734337ee469194d427f57d";
 
 // j5ik2o/ci aislop/ の ref と3ファイルの SHA-256。AC2 の固定値。
-const CANONICAL_REF = "aislop-check-v6";
+const CANONICAL_REF = "aislop-check-v8";
 const CANONICAL_FILES = {
-  "check-aislop.mjs": "1eaa5b36136bf79669264fd53e04c694278c91558f4148d89542dec5d3e84e82",
-  "check-aislop.test.mjs": "f15430a1affbfba3bb96cd9a2fa5173f0eaf9849db1ed89fd2667c2436c9ac33",
+  "check-aislop.mjs": "e4d261ba7970e07f2e8c4c5f91bd8ed9d4b7762d5f21f15a0fed72fb92fe4437",
+  "check-aislop.test.mjs": "0af09dbe52df884a005cf1dc4fe334d626e4b36e9b184a18e5914d07c8ab6b22",
   "bootstrap.mjs": CANONICAL_BOOTSTRAP_SHA256,
 };
 
