@@ -1151,7 +1151,7 @@ def _decide_argv(
         if name == "env":
             if args_unknown:
                 return _deny_secret("動的引数付きの env 実行", _SECRET_ENV_ALT)
-            if _has_info_flag(rest):
+            if _env_is_info_only(rest):
                 return ALLOW
             ctx = _env_without(ctx, rest)
             args, chdir, split = _strip_env(rest, cmd_env)
@@ -1168,7 +1168,7 @@ def _decide_argv(
                     return _deny_secret(
                         "env -S の解析不能なコマンド分割", _SECRET_ENV_ALT
                     )
-                if _has_info_flag(split_args):
+                if _env_is_info_only(split_args):
                     return ALLOW
                 ctx = _env_without(ctx, split_args)
                 args, chdir2, _ = _strip_env(split_args, cmd_env)
@@ -2464,6 +2464,7 @@ _SAFE_ENV_VARS = frozenset(
     {"PATH", "HOME", "USER", "SHELL", "PWD", "LANG", "LC_ALL", "TERM", "TMPDIR"}
 )
 _INFO_FLAGS = frozenset({"--help", "--version"})
+_ENV_WITH_VALUE = frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"})
 _ENV_SPLIT_UNSUPPORTED = re.compile(r"\\[_cfnrtv#$]|\$\{")
 _PROC_SECRET_PATH = re.compile(r"^/proc/[^/\s]+(?:/task/[^/\s]+)?/(?:environ|cmdline)$")
 _FILE_READ_TOOLS = frozenset(
@@ -2590,7 +2591,7 @@ _PS_WITH_VALUE = frozenset(
         "--quick-pid",
     }
 )
-_PS_SHORT_VALUE_LETTERS = frozenset("pUgGtsCnqoO")
+_PS_SHORT_VALUE_LETTERS = frozenset("puUgGtsCnqoO")
 _PS_DANGEROUS_COLS = frozenset({"args", "command", "cmd", "cmdline"})
 _PS_AIX_DANGEROUS = re.compile(r"(?:^|[^%])(?:%%)*%a")
 
@@ -2682,6 +2683,22 @@ def _deny_secret(what: str, alternative: str) -> Verdict:
         f"secret-guard: {what}を実行前に止めました。プロセス引数・環境変数・HTTP ヘッダに秘密情報が含まれるおそれがあります。\n"
         f"安全な代替: {alternative}",
     )
+
+
+def _env_is_info_only(args: list[Arg]) -> bool:
+    """env 自身のオプション位置（--・NAME=VAL・実行コマンドより前）の --help/--version のみ認識する。"""
+    i = 0
+    while i < len(args):
+        v = args[i].value
+        if v == "--" or not v.startswith("-") or v == "-":
+            return False
+        if v in _INFO_FLAGS:
+            return True
+        if v in _ENV_WITH_VALUE:
+            i += 2
+            continue
+        i += 1
+    return False
 
 
 def _has_info_flag(rest: list[Arg], extra: frozenset[str] = frozenset()) -> bool:
@@ -2858,12 +2875,6 @@ def _check_ps(rest: list[Arg]) -> Verdict:
                     flags.add("full")
                 elif key == "--everyone":
                     flags.add("posix_all")
-                i += 1
-        elif v == "-u":
-            if i + 1 < len(rest) and not rest[i + 1].value.startswith("-"):
-                i += 2
-            else:
-                flags.add("bsd_all_user")
                 i += 1
         elif v.startswith("-") and len(v) > 1:
             i = _ps_parse_cluster(
@@ -3211,7 +3222,7 @@ def _check_search_proc_secret(
         i += 1
     file_args = positionals if has_explicit_pattern else positionals[1:]
     for a in file_args:
-        if _is_proc_secret_path(a.value, cwd):
+        if _is_proc_secret_path(a.value, cwd, allow_glob=True):
             return _deny_secret(
                 "/proc 経由のプロセス環境変数・引数の読み取り", _SECRET_PS_ALT
             )

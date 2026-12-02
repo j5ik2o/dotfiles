@@ -3513,6 +3513,7 @@ class SecretExposureGuardTests(unittest.TestCase):
     DENY_COMMANDS = (
         # (1) プロセス一覧・引数・環境変数露出（L-3 含む）
         "ps aux",
+        "ps u",
         "ps ax",
         "ps ux",
         "ps -aux",
@@ -3567,6 +3568,7 @@ class SecretExposureGuardTests(unittest.TestCase):
         "tr '\\0' '\\n' < /proc/self/./environ",
         "cat /proc/1234/cmdline",
         "grep -a . /proc/self/environ",
+        "grep -a . /proc/self/envir*",
         "grep -aT . /proc/self/environ",
         "grep -e TOKEN /proc/self/environ",
         "grep -f /proc/self/environ README.md",
@@ -3588,6 +3590,8 @@ class SecretExposureGuardTests(unittest.TestCase):
         "env -S '-u UNUSED printenv'",
         "env -S '-- printenv'",
         "env -S '-- ps aux'",
+        "env sh -c 'printenv' --help",
+        "env -S \"sh -c 'printenv' --help\"",
         r"env -S 'ps\_aux'",
         'env -S ""',
         'env -S "   "',
@@ -3657,6 +3661,8 @@ class SecretExposureGuardTests(unittest.TestCase):
         "ps -o pid,ppid,stat,etime,rss,comm",
         "ps -e -o pid,comm",
         "ps -u alice -o pid,comm",
+        "ps -u0 -o pid=,etime=,stat=",
+        "ps -eu 0 -o pid,comm",
         "ps --help",
         "pgrep -f orca",
         "pgrep -A -f orca",
@@ -3671,6 +3677,7 @@ class SecretExposureGuardTests(unittest.TestCase):
         "env -S 'printenv PATH'",
         "env --help",
         "env --version",
+        "env -u FOO --help",
         "printenv --help",
         "printenv --version",
         "env -u ORCA_PANE_KEY orca bot list",
@@ -3709,6 +3716,7 @@ class SecretExposureGuardTests(unittest.TestCase):
         'rg "ps aux|printenv" docs/',
         'rg -T md "/proc/.*/environ" docs/',
         'grep "pattern" README.md',
+        "grep -E '/proc/self/envir*' README.md",
         "cd /w/mine; cat environ",
         "cat /w/proc/self/environ",
         "cat < /tmp/input.txt",
@@ -3735,6 +3743,17 @@ class SecretExposureGuardTests(unittest.TestCase):
             with self.subTest(cmd=cmd):
                 v = ug.decide(cmd, "/w/mine", {}, ug.DEFAULT_BLOCKED, REPOS)
                 self.assertEqual(v.kind, "allow", f"{cmd} -> {v}")
+
+    def test_env_trailing_help_does_not_bypass_upstream_guard(self):
+        v = ug.decide(
+            "env sh -c 'git push https://github.com/nrslib/takt.git main' --help",
+            "/w/mine",
+            {},
+            ug.DEFAULT_BLOCKED,
+            REPOS,
+        )
+        self.assertEqual(v.kind, "deny")
+        self.assertTrue(v.reason.startswith("upstream-guard:"), v.reason)
 
     def test_hook_main_respects_orca_agent_session_id(self):
         import tempfile
