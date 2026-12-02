@@ -5,7 +5,6 @@
 let
   candidates = [
     "1password-cli"
-    "antigravity-cli"
     "claude-code"
     "coderabbit"
     "copilot-language-server"

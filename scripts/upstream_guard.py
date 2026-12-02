@@ -10,6 +10,7 @@ PreToolUse から呼ばれる入口で、Orca が起動したセッション（O
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import itertools
 import json
 import os
@@ -25,7 +26,7 @@ from urllib.parse import unquote
 DEFAULT_BLOCKED = ("nrslib",)
 EXTRA_BLOCKED_ENV = "UPSTREAM_GUARD_EXTRA_BLOCKED"
 EXTRA_BLOCKED_FILE = "~/.config/upstream-guard/extra-blocked"
-ADVICE = "上流の PR のマージと push は、上流のメンテナが行います。必要なら副元帥へ。"
+ADVICE = "上流の PR のマージ・ドラフト解除・クローズ・非ドラフト作成と push は、上流のメンテナまたはオーナーが行います。必要なら副元帥へ。"
 
 
 # ---------------------------------------------------------------------------
@@ -504,22 +505,25 @@ class Arg:
 
 
 _OPAQUE_STRONG = re.compile(
-    r"git\b[^\n]*\bpush\b|\bpush\b[^\n]*(?:github\.com|origin|upstream)|gh\b[^\n]*\bpr\b[^\n]*\bmerge\b"
+    r"git\b[^\n]*\bpush\b|\bpush\b[^\n]*(?:github\.com|origin|upstream)|gh\b[^\n]*\bpr\b[^\n]*\b(?:merge|ready|close)\b"
     r"|pulls/[^/\s]+/(?:merge|update-branch)|/merges\b|/merge-upstream\b|git/refs|/contents/"
-    r"|enablePullRequestAutoMerge|mergePullRequest|enqueuePullRequest|git-receive-pack",
+    r"|enablePullRequestAutoMerge|mergePullRequest|enqueuePullRequest"
+    r"|markPullRequestReadyForReview|convertPullRequestToDraft|closePullRequest|git-receive-pack",
     re.IGNORECASE,
 )
 _WRITE_HINT = re.compile(r"push|merge|refs|contents/|enqueue", re.IGNORECASE)
 _GRAPHQL_WRITES = re.compile(
     r"\b(enablePullRequestAutoMerge|mergePullRequest|enqueuePullRequest|mergeBranch|createRef|updateRefs?"
     r"|deleteRef|createCommitOnBranch|updatePullRequestBranch|revertPullRequest|createRelease|updateRelease"
-    r"|deleteRelease)\b",
+    r"|deleteRelease|markPullRequestReadyForReview|convertPullRequestToDraft|closePullRequest)\b",
     re.IGNORECASE,
 )
 _REST_WRITE_PATH = re.compile(
     r"^(?:pulls/[^/]+/(?:merge|update-branch)|merges|merge-upstream|git/(?:refs|tags|commits|trees|blobs)(?:/.*)?"
     r"|contents(?:/.*)?|releases(?:/.*)?|branches/[^/]+/rename|transfer|tags(?:/.*)?|)$"
 )
+_REST_PR_PATH = re.compile(r"^pulls/[^/]+$")
+_JSON_STATE_CLOSED = re.compile(r'"state"\s*:\s*"closed"', re.IGNORECASE)
 _SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "mksh"}
 _INTERPRETERS = {
     "python",
@@ -883,9 +887,18 @@ def _decide_cmd(cmd: Cmd, ctx: Ctx) -> Verdict:
         args.append(a)
     for r in cmd.redirects:
         if r.target is not None:
-            _, v = _expand(r.target, ctx)
+            target_arg, v = _expand(r.target, ctx)
             if not v.allowed:
                 return v
+            if r.op in ("<", "<>") and _is_proc_secret_path(
+                target_arg.value,
+                ctx.cwd,
+                allow_glob=not _is_fully_quoted(r.target.raw),
+            ):
+                return _deny_secret(
+                    "/proc 経由のプロセス環境変数・引数の読み取り",
+                    _SECRET_PS_ALT,
+                )
         if r.heredoc is not None and r.expands:
             parts: list[tuple[str, str]] = []
             _read_double(r.heredoc.replace('"', "'") + '"', 0, parts)
@@ -989,6 +1002,10 @@ def _shell_builtin(
 ) -> Verdict | None:
     """シェルの状態を変える組み込み。該当しなければ None。"""
     if name in ("export", "readonly", "local", "declare", "typeset"):
+        if name in ("export", "declare", "typeset"):
+            v = _check_shell_var_dump(name, rest)
+            if not v.allowed:
+                return v
         for a in rest:
             m = _ASSIGN.match(a.value) if a.resolved else None
             if m:
@@ -1095,6 +1112,17 @@ def _unparsed(text: str, ctx: Ctx, why: str) -> Verdict:
     return ALLOW
 
 
+def _is_command_lookup(rest: list[Arg]) -> bool:
+    """POSIX `command -v` / `command -V`（`-pv`/`-pV` 等の結合含む）はコマンドを実行せず照会のみ行う。"""
+    for a in rest:
+        v = a.value
+        if v == "--" or not v.startswith("-") or v == "-":
+            break
+        if not v.startswith("--") and ("v" in v[1:] or "V" in v[1:]):
+            return True
+    return False
+
+
 def _decide_argv(
     args: list[Arg],
     ctx: Ctx,
@@ -1121,17 +1149,36 @@ def _decide_argv(
         if builtin is not None:
             return builtin
         if name == "env":
+            if args_unknown:
+                return _deny_secret("動的引数付きの env 実行", _SECRET_ENV_ALT)
+            if _env_is_info_only(rest):
+                return ALLOW
             ctx = _env_without(ctx, rest)
             args, chdir, split = _strip_env(rest, cmd_env)
             if chdir is not None:
                 ctx = _with_cwd(ctx, chdir)
             if split is not None:
-                sub = _child(ctx)
-                sub.vars.update(cmd_env)
-                return _decide_script(
-                    split + " " + " ".join(shlex.quote(a.value) for a in args), sub
-                )
+                if _ENV_SPLIT_UNSUPPORTED.search(split):
+                    return _deny_secret(
+                        "env -S の特殊エスケープを含むコマンド分割", _SECRET_ENV_ALT
+                    )
+                try:
+                    split_args = [Arg(w, True) for w in shlex.split(split)] + list(args)
+                except ValueError:
+                    return _deny_secret(
+                        "env -S の解析不能なコマンド分割", _SECRET_ENV_ALT
+                    )
+                if _env_is_info_only(split_args):
+                    return ALLOW
+                ctx = _env_without(ctx, split_args)
+                args, chdir2, _ = _strip_env(split_args, cmd_env)
+                if chdir2 is not None:
+                    ctx = _with_cwd(ctx, chdir2)
+            if not args:
+                return _deny_secret("env による環境変数一覧の表示", _SECRET_ENV_ALT)
             continue
+        if name == "command" and _is_command_lookup(rest):
+            return ALLOW
         if name in _PREFIX_WRAPPERS:
             args = _skip_opts(rest, with_value=_PREFIX_WRAPPERS[name])
             if name in ("timeout", "gtimeout"):
@@ -1158,6 +1205,11 @@ def _decide_tool(
 ) -> Verdict:
     """包みを剥がしたあとの、実際に動くコマンドを判定する。"""
     rest = args[1:]
+    secret_verdict = _decide_secret_exposure(
+        name, rest, ctx.cwd, args_unknown=args_unknown
+    )
+    if not secret_verdict.allowed:
+        return secret_verdict
     if name == "parallel":  # 引数をコマンドとして実行する
         return _opaque(
             " ".join(a.value for a in rest), ctx, "parallel の中身は解析しない"
@@ -1176,9 +1228,9 @@ def _decide_tool(
     if name in ("git", "hub") or name.startswith("git-"):
         return _decide_git(args, ctx, cmd_env, args_unknown)
     if name == "gh":
-        return _decide_gh(rest, ctx, cmd_env, args_unknown)
+        return _decide_gh(rest, ctx, cmd_env, args_unknown, stdin)
     if name in ("curl", "wget", "http", "https", "xh", "xhs"):
-        return _decide_http(name, rest, ctx, stdin.text)
+        return _decide_http(name, rest, ctx, stdin)
     return ALLOW
 
 
@@ -1285,6 +1337,10 @@ def _strip_env(
         if v in ("-S", "--split-string") and i + 1 < len(args):
             split = args[i + 1].value
             i += 2
+            continue
+        if v.startswith("--split-string="):
+            split = v.split("=", 1)[1]
+            i += 1
             continue
         if v.startswith("-S") and len(v) > 2:
             split = v[2:]
@@ -1748,11 +1804,51 @@ _GH_BOOL = {"-w", "--web", "-c", "--comment", "-e", "--editor"}
 class GhArgs:
     positional: list[Arg]
     flags: dict[str, list[Arg]]
+    flag_order: list[tuple[str, Arg]] = field(default_factory=list)
+
+
+def _gh_takes_value(flag: str, group: str | None) -> bool:
+    takes = flag in _GH_WITH_VALUE and flag not in _GH_BOOL
+    if group == "pr" and flag in (
+        "-d",
+        "--delete-branch",
+        "--auto",
+        "--admin",
+        "--squash",
+        "--merge",
+        "--rebase",
+        "-s",
+        "-m",
+        "-r",
+        "--disable-auto",
+        "-f",
+        "--fill",
+    ):
+        return False
+    if group == "pr" and flag in (
+        "-t",
+        "--subject",
+        "-b",
+        "--body",
+        "-F",
+        "--body-file",
+        "-A",
+        "-c",
+        "--comment",
+    ):
+        return True
+    return takes
 
 
 def _parse_gh(args: list[Arg], group: str | None = None) -> GhArgs:
     positional: list[Arg] = []
     flags: dict[str, list[Arg]] = {}
+    flag_order: list[tuple[str, Arg]] = []
+
+    def record(key: str, val: Arg) -> None:
+        flags.setdefault(key, []).append(val)
+        flag_order.append((key, val))
+
     i = 0
     while i < len(args):
         v = args[i].value
@@ -1761,57 +1857,50 @@ def _parse_gh(args: list[Arg], group: str | None = None) -> GhArgs:
             break
         if v.startswith("--") and "=" in v:
             k, _, val = v.partition("=")
-            flags.setdefault(k, []).append(Arg(val, args[i].resolved))
+            record(k, Arg(val, args[i].resolved))
             i += 1
             continue
-        if (
-            v.startswith("-")
-            and len(v) > 2
-            and not v.startswith("--")
-            and v[:2] in ("-R", "-X", "-f", "-F", "-H")
-        ):
-            flags.setdefault(v[:2], []).append(Arg(v[2:], args[i].resolved))
-            i += 1
-            continue
-        if v.startswith("-") and v != "-":
-            takes = v in _GH_WITH_VALUE and v not in _GH_BOOL
-            if group == "pr" and v in (
-                "-d",
-                "--delete-branch",
-                "--auto",
-                "--admin",
-                "--squash",
-                "--merge",
-                "--rebase",
-                "-s",
-                "-m",
-                "-r",
-                "--disable-auto",
-            ):
-                takes = False
-            if group == "pr" and v in (
-                "-t",
-                "--subject",
-                "-b",
-                "--body",
-                "-F",
-                "--body-file",
-                "-A",
-            ):
-                takes = True
-            if takes and i + 1 < len(args):
-                flags.setdefault(v, []).append(args[i + 1])
+        if v.startswith("--"):
+            if _gh_takes_value(v, group) and i + 1 < len(args):
+                record(v, args[i + 1])
                 i += 2
             else:
-                flags.setdefault(v, []).append(Arg("", True))
+                record(v, Arg("", True))
                 i += 1
+            continue
+        if v.startswith("-") and v != "-":
+            letters = v[1:]
+            consumed_next = False
+            j = 0
+            while j < len(letters):
+                short = "-" + letters[j]
+                rest = letters[j + 1 :]
+                if rest.startswith("="):
+                    record(short, Arg(rest[1:], args[i].resolved))
+                    break
+                if _gh_takes_value(short, group):
+                    if rest:
+                        record(short, Arg(rest, args[i].resolved))
+                    elif i + 1 < len(args):
+                        record(short, args[i + 1])
+                        consumed_next = True
+                    else:
+                        record(short, Arg("", True))
+                    break
+                record(short, Arg("", True))
+                j += 1
+            i += 2 if consumed_next else 1
             continue
         positional.append(args[i])
         i += 1
-    return GhArgs(positional, flags)
+    return GhArgs(positional, flags, flag_order)
 
 
 def _gh_flag(p: GhArgs, *names: str) -> Arg | None:
+    name_set = set(names)
+    for k, arg in reversed(p.flag_order):
+        if k in name_set:
+            return arg
     for n in names:
         if n in p.flags:
             return p.flags[n][-1]
@@ -1892,8 +1981,20 @@ def gh_default_repos(info: RepoInfo) -> list[str]:
     return out
 
 
+def _gh_pr_is_draft(p: GhArgs) -> bool:
+    """gh pr create に有効な --draft / -d が付いているか。"""
+    draft = _gh_flag(p, "--draft", "-d")
+    if draft is None or not draft.resolved:
+        return False
+    return draft.value.strip().lower() in ("", "true", "1", "yes")
+
+
 def _decide_gh(
-    args: list[Arg], ctx: Ctx, cmd_env: dict[str, str], args_unknown: bool
+    args: list[Arg],
+    ctx: Ctx,
+    cmd_env: dict[str, str],
+    args_unknown: bool,
+    stdin: Stdin | None = None,
 ) -> Verdict:
     first_pass = _parse_gh(args)
     if not first_pass.positional:
@@ -1908,8 +2009,8 @@ def _decide_gh(
     if group == "repo" and sub == "set-default":
         ctx.dirty.add("gh repo set-default")
         return ALLOW
-    if group == "pr" and sub in ("merge", "update-branch"):
-        op = "gh pr merge" if sub == "merge" else "gh pr update-branch"
+    if group == "pr" and sub in ("merge", "update-branch", "ready", "close"):
+        op = f"gh pr {sub}"
         explicit = None
         # 番号とブランチ名は既定の宛先の PR を指す。URL のときだけ URL の宛先
         if (
@@ -1925,6 +2026,10 @@ def _decide_gh(
         if args_unknown and len(pos) <= 2:
             explicit = Arg("", False) if _gh_flag(p, "-R", "--repo") is None else None
         return _gh_target(p, ctx, cmd_env, op, explicit)
+    if group == "pr" and sub == "create":
+        if not _gh_pr_is_draft(p):
+            return _gh_target(p, ctx, cmd_env, "gh pr create（--draft なし）")
+        return ALLOW
     if group == "repo" and sub == "sync":
         if len(pos) > 2:
             return _gh_target(p, ctx, cmd_env, "gh repo sync", pos[2])
@@ -1944,7 +2049,7 @@ def _decide_gh(
     ):
         return _gh_target(p, ctx, cmd_env, f"gh release {sub}")
     if group == "api":
-        return _decide_gh_api(p, ctx, cmd_env)
+        return _decide_gh_api(p, ctx, cmd_env, stdin)
     return ALLOW
 
 
@@ -1962,7 +2067,64 @@ def _hidden_query_evidence(paths: list[str | None], ctx: Ctx) -> str:
     return "\n".join(parts)
 
 
-def _decide_gh_api(p: GhArgs, ctx: Ctx, cmd_env: dict[str, str]) -> Verdict:
+def _json_text_closes_pr(text: str) -> bool:
+    """JSON 本文に state=closed が含まれるか。"""
+    try:
+        data = json.loads(text)
+    except (ValueError, TypeError):
+        return bool(_JSON_STATE_CLOSED.search(text))
+    if isinstance(data, dict):
+        state = data.get("state")
+        return isinstance(state, str) and state.strip().lower() == "closed"
+    return False
+
+
+def _gh_api_closes_pr(
+    p: GhArgs, fields: list[Arg], ctx: Ctx, stdin: Stdin | None
+) -> bool:
+    """gh api のフィールドや --input に PR クローズ（state=closed）または未解決本文が含まれるか。"""
+    stdin_text = stdin.text if stdin is not None else None
+    for a in fields:
+        key, eq, val = a.value.partition("=")
+        if not eq:
+            if not a.resolved:
+                return True
+            continue
+        if key.strip().lower() != "state":
+            continue
+        if not a.resolved:
+            return True
+        v = val.strip()
+        if v.startswith("@"):
+            path = v[1:]
+            if path == "-":
+                if stdin_text is None or stdin_text.strip().lower() == "closed":
+                    return True
+            else:
+                full = _join(ctx.cwd, path) if not path.startswith("/") else path
+                content = ctx.files.get(full) if full else None
+                if content is None or content.strip().lower() == "closed":
+                    return True
+        elif v.lower() == "closed":
+            return True
+    for inp in p.flags.get("--input", []):
+        if not inp.resolved:
+            return True
+        path = inp.value
+        if path == "-":
+            if stdin_text is None or _json_text_closes_pr(stdin_text):
+                return True
+            continue
+        full = _join(ctx.cwd, path) if not path.startswith("/") else path
+        content = ctx.files.get(full) if full else None
+        if content is None or _json_text_closes_pr(content):
+            return True
+    return False
+
+
+def _decide_gh_api(
+    p: GhArgs, ctx: Ctx, cmd_env: dict[str, str], stdin: Stdin | None = None
+) -> Verdict:
     if len(p.positional) < 2:
         return ALLOW
     endpoint = p.positional[1]
@@ -1975,6 +2137,7 @@ def _decide_gh_api(p: GhArgs, ctx: Ctx, cmd_env: dict[str, str]) -> Verdict:
         method: str | None = "POST" if has_body else "GET"
     else:
         method = method_arg.value.upper() if method_arg.resolved else None
+    pr_close = _gh_api_closes_pr(p, fields, ctx, stdin)
     if not endpoint.resolved:
         if method in _READ_METHODS:
             return ALLOW
@@ -1985,7 +2148,9 @@ def _decide_gh_api(p: GhArgs, ctx: Ctx, cmd_env: dict[str, str]) -> Verdict:
             return _deny_unresolved(
                 "gh api の書き込み", "エンドポイントが変数やコマンド置換で決まる"
             )
-        return _check_rest_write(path, method, ctx, cmd_env, "gh api")
+        return _check_rest_write(
+            path, method, ctx, cmd_env, "gh api", pr_close=pr_close
+        )
     path = _api_path(endpoint.value)
     if path == "graphql":
         query_fields = [a for a in fields if a.value.startswith("query=")]
@@ -2010,7 +2175,7 @@ def _decide_gh_api(p: GhArgs, ctx: Ctx, cmd_env: dict[str, str]) -> Verdict:
         return ALLOW
     if method in _READ_METHODS:
         return ALLOW
-    return _check_rest_write(path, method, ctx, cmd_env, "gh api")
+    return _check_rest_write(path, method, ctx, cmd_env, "gh api", pr_close=pr_close)
 
 
 _READ_METHODS = ("GET", "HEAD")
@@ -2038,11 +2203,25 @@ def _rest_op(op_name: str, method: str | None) -> str:
     return f"{op_name} の {known}"
 
 
+def _is_rest_write(rest: str, method: str | None, pr_close: bool) -> bool:
+    if _REST_WRITE_PATH.match(rest):
+        return not (rest == "" and method not in ("PATCH", "DELETE", None))
+    return bool(
+        pr_close and _REST_PR_PATH.match(rest) and method in ("PATCH", "POST", None)
+    )
+
+
 def _check_rest_write(
-    path: str, method: str | None, ctx: Ctx, cmd_env: dict[str, str], op_name: str
+    path: str,
+    method: str | None,
+    ctx: Ctx,
+    cmd_env: dict[str, str],
+    op_name: str,
+    *,
+    pr_close: bool = False,
 ) -> Verdict:
     by_id = re.match(r"^repositories/[^/]+(?:/(.*))?$", path)
-    if by_id and _REST_WRITE_PATH.match(by_id.group(1) or ""):
+    if by_id and _is_rest_write(by_id.group(1) or "", method, pr_close):
         return _deny_unresolved(
             _rest_op(op_name, method),
             "リポジトリを数値の ID で指している",
@@ -2051,9 +2230,7 @@ def _check_rest_write(
     if not m:
         return ALLOW
     owner, repo, rest = m.group(1), m.group(2), m.group(3) or ""
-    if not _REST_WRITE_PATH.match(rest):
-        return ALLOW
-    if rest == "" and method not in ("PATCH", "DELETE", None):
+    if not _is_rest_write(rest, method, pr_close):
         return ALLOW
     op = _rest_op(op_name, method)
     if _PLACEHOLDER.fullmatch(owner) or _PLACEHOLDER.fullmatch(repo):
@@ -2082,13 +2259,13 @@ def _check_rest_write(
 _CURL_WITH_VALUE = {
     "-X", "--request", "-d", "--data", "--data-raw", "--data-binary", "--data-urlencode", "--json", "-F",
     "--form", "-T", "--upload-file", "-H", "--header", "-o", "--output", "-u", "--user", "-A", "--user-agent",
-    "-e", "--referer", "-b", "--cookie", "-c", "--cookie-jar", "-K", "--config", "--max-time", "-m",
-    "--connect-timeout", "-w", "--write-out", "--url", "--method", "--post-data", "--body-data",
-    "--post-file", "--body-file",
+    "-e", "--referer", "-b", "--cookie", "-c", "--cookie-jar", "-D", "--dump-header", "-K", "--config",
+    "--max-time", "-m", "--connect-timeout", "-w", "--write-out", "--url", "--method", "--post-data",
+    "--body-data", "--post-file", "--body-file",
 }  # fmt: skip
 
 
-_CURL_SHORT_WITH_VALUE = set("XdFTHouAebcKmwE")
+_CURL_SHORT_WITH_VALUE = set("XdFTHouAebcDKmwE")
 
 
 def _split_short_flags(args: list[Arg]) -> list[Arg]:
@@ -2131,6 +2308,7 @@ class HttpRequest:
 
     method: str | None = None
     body: list[str] = field(default_factory=list)
+    body_items: list[tuple[Arg, bool]] = field(default_factory=list)
     urls: list[Arg] = field(default_factory=list)
     unresolved_body: bool = False
     method_unknown: bool = False  # -X などはあるが、値が変数やコマンド置換で決まる
@@ -2159,6 +2337,7 @@ def _parse_http_args(name: str, args: list[Arg]) -> HttpRequest:
                     "--post-file",
                     "--body-file",
                 )
+                req.body_items.append((arg, from_file))
                 req.unresolved_body |= not arg.resolved or from_file
                 req.method = req.method or "POST"
             elif key in ("-T", "--upload-file"):
@@ -2180,7 +2359,31 @@ def _parse_http_args(name: str, args: list[Arg]) -> HttpRequest:
     return req
 
 
-def _decide_http_url(name: str, url: str, req: HttpRequest, ctx: Ctx) -> Verdict:
+def _http_closes_pr(req: HttpRequest, ctx: Ctx, stdin: Stdin | None) -> bool:
+    """curl 等の本文に PR クローズ（state=closed）または未解決本文が含まれるか。"""
+    stdin_text = stdin.text if stdin is not None else None
+    for arg, is_file in req.body_items:
+        if not arg.resolved:
+            return True
+        raw = arg.value
+        if is_file:
+            path = raw.removeprefix("@")
+            if path == "-":
+                if stdin_text is None or _json_text_closes_pr(stdin_text):
+                    return True
+            else:
+                full = _join(ctx.cwd, path) if not path.startswith("/") else path
+                content = ctx.files.get(full) if full else None
+                if content is None or _json_text_closes_pr(content):
+                    return True
+        elif _json_text_closes_pr(raw):
+            return True
+    return bool(not req.body_items and req.unresolved_body)
+
+
+def _decide_http_url(
+    name: str, url: str, req: HttpRequest, ctx: Ctx, stdin: Stdin | None = None
+) -> Verdict:
     if "git-receive-pack" in url:
         repo = repo_from_url(url.split("/git-receive-pack")[0])
         e = repo and blocked_entry(repo, ctx.blocked)
@@ -2201,30 +2404,30 @@ def _decide_http_url(name: str, url: str, req: HttpRequest, ctx: Ctx) -> Verdict
                 f"GraphQL の {m.group(1)}", "GraphQL はノード ID で宛先を指す"
             )
         return ALLOW
+    pr_close = _http_closes_pr(req, ctx, stdin)
     if req.method_unknown:
-        return _check_rest_write(path, None, ctx, {}, name)  # 書き込みとして見る
+        return _check_rest_write(path, None, ctx, {}, name, pr_close=pr_close)
     method = req.method or ("POST" if req.body else "GET")
     if method in _READ_METHODS:
         return ALLOW
-    return _check_rest_write(path, method, ctx, {}, name)
+    return _check_rest_write(path, method, ctx, {}, name, pr_close=pr_close)
 
 
-def _decide_http(
-    name: str, args: list[Arg], ctx: Ctx, stdin_text: str | None
-) -> Verdict:
+def _decide_http(name: str, args: list[Arg], ctx: Ctx, stdin: Stdin | None) -> Verdict:
     args = _split_short_flags(args)
     nexts = [i for i, a in enumerate(args) if a.value in ("--next", "-:")]
     if nexts:  # curl --next は転送ごとにメソッドと本文を分ける
         bounds = [-1, *nexts, len(args)]
         for lo, hi in itertools.pairwise(bounds):
-            v = _decide_http(name, args[lo + 1 : hi], ctx, stdin_text)
+            v = _decide_http(name, args[lo + 1 : hi], ctx, stdin)
             if not v.allowed:
                 return v
         return ALLOW
     req = _parse_http_args(name, args)
     globoff = any(a.value in ("-g", "--globoff") for a in args)
-    if stdin_text:
-        req.body.append(stdin_text)
+    if stdin is not None and stdin.text:
+        req.body.append(stdin.text)
+        req.body_items.append((Arg(stdin.text, True), False))
     for u in req.urls:
         if not u.resolved:
             if req.method_unknown or req.method not in (None, *_READ_METHODS):
@@ -2244,9 +2447,806 @@ def _decide_http(
         ):
             # curl は URL の {a,b} と [1-3] を展開する。展開した宛先は 1 つずつ追わない
             return _deny_unresolved(f"{name} の書き込み", "URL の glob で宛先が決まる")
-        v = _decide_http_url(name, u.value, req, ctx)
+        v = _decide_http_url(name, u.value, req, ctx, stdin)
         if not v.allowed:
             return v
+    return ALLOW
+
+
+# --- 秘密露出コマンド遮断 (secret-guard) -----------------------------------
+
+_SECRET_PS_ALT = "pgrep -f <pattern> または ps -p <PID> -o pid=,etime=,stat="
+_SECRET_ENV_ALT = 'test -n "${VAR:-}" && echo set（値を出さず存在確認のみ）'
+_SECRET_HTTP_ALT = "curl -sS -o /dev/null -w '%{http_code}\\n' <URL>"
+_SECRET_LSOF_ALT = "lsof -nP -iTCP:<PORT> -sTCP:LISTEN（対象ポートに限定）"
+
+_SAFE_ENV_VARS = frozenset(
+    {"PATH", "HOME", "USER", "SHELL", "PWD", "LANG", "LC_ALL", "TERM", "TMPDIR"}
+)
+_INFO_FLAGS = frozenset({"--help", "--version"})
+_ENV_WITH_VALUE = frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"})
+_ENV_SPLIT_UNSUPPORTED = re.compile(r"\\[_cfnrtv#$]|\$\{")
+_PROC_SECRET_PATH = re.compile(r"^/proc/[^/\s]+(?:/task/[^/\s]+)?/(?:environ|cmdline)$")
+_FILE_READ_TOOLS = frozenset(
+    {
+        "cat",
+        "head",
+        "tail",
+        "less",
+        "more",
+        "strings",
+        "tr",
+        "od",
+        "xxd",
+        "hexdump",
+        "base64",
+        "cp",
+        "dd",
+        "sed",
+        "awk",
+        "gawk",
+        "mawk",
+        "nawk",
+        "nl",
+        "tac",
+        "rev",
+        "cut",
+        "sort",
+        "uniq",
+        "tee",
+    }
+)
+_GREP_TOOLS = frozenset({"grep", "egrep", "fgrep"})
+_SEARCH_TOOLS = _GREP_TOOLS | frozenset({"rg"})
+_GREP_WITH_VALUE = frozenset(
+    {
+        "-e",
+        "--regexp",
+        "-f",
+        "--file",
+        "-m",
+        "--max-count",
+        "-A",
+        "--after-context",
+        "-B",
+        "--before-context",
+        "-C",
+        "--context",
+        "-d",
+        "--directories",
+        "-D",
+        "--devices",
+        "--include",
+        "--exclude",
+        "--exclude-from",
+        "--exclude-dir",
+        "--label",
+        "--binary-files",
+    }
+)
+_GREP_SHORT_VALUE_LETTERS = frozenset("efmABCdD")
+_RG_WITH_VALUE = frozenset(
+    {
+        "-e",
+        "--regexp",
+        "-f",
+        "--file",
+        "-m",
+        "--max-count",
+        "-A",
+        "--after-context",
+        "-B",
+        "--before-context",
+        "-C",
+        "--context",
+        "-g",
+        "--glob",
+        "--iglob",
+        "-t",
+        "--type",
+        "-T",
+        "--type-not",
+        "-j",
+        "--threads",
+        "-d",
+        "--max-depth",
+        "-E",
+        "--encoding",
+        "-M",
+        "--max-columns",
+        "-r",
+        "--replace",
+    }
+)
+_RG_SHORT_VALUE_LETTERS = frozenset("efmABCgtTjdEMr")
+
+_PS_WITH_VALUE = frozenset(
+    {
+        "-p",
+        "-u",
+        "-U",
+        "-g",
+        "-G",
+        "-t",
+        "-s",
+        "-C",
+        "-n",
+        "-q",
+        "-o",
+        "-O",
+        "--pid",
+        "--ppid",
+        "--user",
+        "--User",
+        "--group",
+        "--Group",
+        "--tty",
+        "--sid",
+        "--format",
+        "--sort",
+        "--cols",
+        "--columns",
+        "--lines",
+        "--width",
+        "--quick-pid",
+    }
+)
+_PS_SHORT_VALUE_LETTERS = frozenset("puUgGtsCnqoO")
+_PS_DANGEROUS_COLS = frozenset({"args", "command", "cmd", "cmdline"})
+_PS_AIX_DANGEROUS = re.compile(r"(?:^|[^%])(?:%%)*%a")
+
+_PGREP_WITH_VALUE = frozenset(
+    {
+        "-d",
+        "-F",
+        "-g",
+        "-G",
+        "-P",
+        "-s",
+        "-t",
+        "-u",
+        "-U",
+        "-O",
+        "--delimiter",
+        "--pidfile",
+        "--pgroup",
+        "--group",
+        "--parent",
+        "--session",
+        "--terminal",
+        "--euid",
+        "--uid",
+        "--older",
+    }
+)
+_PGREP_SHORT_VALUE_LETTERS = frozenset("dFgGPstuUO")
+
+_CURL_SECRET_FLAGS = frozenset(
+    {
+        "-v",
+        "--verbose",
+        "-i",
+        "--include",
+        "--show-headers",
+        "-I",
+        "--head",
+        "-D",
+        "--dump-header",
+        "--trace",
+        "--trace-ascii",
+        "--trace-time",
+    }
+)
+_CURL_WRITE_OUT_SECRET = re.compile(r"(?i)%\{header_json\}|%header\{")
+
+_WGET_SHORT_WITH_VALUE = frozenset("OPtTUoaiBeQ")
+_WGET_WITH_VALUE = frozenset(
+    {
+        "-O",
+        "--output-document",
+        "-P",
+        "--directory-prefix",
+        "-t",
+        "--tries",
+        "-T",
+        "--timeout",
+        "-U",
+        "--user-agent",
+        "-o",
+        "--output-file",
+        "-a",
+        "--append-output",
+        "-i",
+        "--input-file",
+        "-B",
+        "--base",
+        "-e",
+        "--execute",
+        "-Q",
+        "--quota",
+        "--header",
+        "--method",
+        "--post-data",
+        "--post-file",
+        "--body-data",
+        "--body-file",
+    }
+)
+_WGET_SECRET_FLAGS = frozenset(
+    {"-d", "--debug", "-S", "--server-response", "--save-headers"}
+)
+
+
+def _deny_secret(what: str, alternative: str) -> Verdict:
+    return Verdict(
+        False,
+        f"secret-guard: {what}を実行前に止めました。プロセス引数・環境変数・HTTP ヘッダに秘密情報が含まれるおそれがあります。\n"
+        f"安全な代替: {alternative}",
+    )
+
+
+def _env_is_info_only(args: list[Arg]) -> bool:
+    """env 自身のオプション位置（--・NAME=VAL・実行コマンドより前）の --help/--version のみ認識する。"""
+    i = 0
+    while i < len(args):
+        v = args[i].value
+        if v == "--" or not v.startswith("-") or v == "-":
+            return False
+        if v in _INFO_FLAGS:
+            return True
+        if v in _ENV_WITH_VALUE:
+            i += 2
+            continue
+        i += 1
+    return False
+
+
+def _has_info_flag(rest: list[Arg], extra: frozenset[str] = frozenset()) -> bool:
+    info = _INFO_FLAGS | extra
+    for a in rest:
+        if a.value == "--":
+            break
+        if a.value in info:
+            return True
+    return False
+
+
+def _is_fully_quoted(raw: str) -> bool:
+    return len(raw) >= 2 and (
+        (raw[0] == "'" and raw[-1] == "'") or (raw[0] == '"' and raw[-1] == '"')
+    )
+
+
+def _proc_glob_matches(norm: str) -> bool:
+    if not any(ch in norm for ch in "*?["):
+        return False
+    parts = [p for p in norm.lstrip("/").split("/") if p]
+    if not parts or not fnmatch.fnmatchcase("proc", parts[0]):
+        return False
+    if "**" in parts:
+        return fnmatch.fnmatchcase("environ", parts[-1]) or fnmatch.fnmatchcase(
+            "cmdline", parts[-1]
+        )
+    if len(parts) == 3:
+        return fnmatch.fnmatchcase("environ", parts[2]) or fnmatch.fnmatchcase(
+            "cmdline", parts[2]
+        )
+    if len(parts) == 5 and fnmatch.fnmatchcase("task", parts[2]):
+        return fnmatch.fnmatchcase("environ", parts[4]) or fnmatch.fnmatchcase(
+            "cmdline", parts[4]
+        )
+    return False
+
+
+def _is_proc_secret_path(
+    path: str, cwd: str | None = None, *, allow_glob: bool = False
+) -> bool:
+    if not path:
+        return False
+    candidate = path.removeprefix("if=")
+    if not candidate.startswith("/") and cwd:
+        candidate = posixpath.join(cwd, candidate)
+    norm = re.sub(r"/+", "/", posixpath.normpath(candidate))
+    if _PROC_SECRET_PATH.search(norm):
+        return True
+    if allow_glob and norm.startswith("/"):
+        return _proc_glob_matches(norm)
+    return False
+
+
+def _check_shell_var_dump(name: str, rest: list[Arg]) -> Verdict:
+    """export / declare / typeset の変数一覧・値表示呼び出しを遮断する（M-1/M-2）。"""
+    has_print = False
+    positional: list[Arg] = []
+    end_opts = False
+    for a in rest:
+        v = a.value
+        if not end_opts and v == "--":
+            end_opts = True
+            continue
+        if not end_opts and (
+            (v.startswith("-") and len(v) > 1)
+            or (name in ("declare", "typeset") and v.startswith("+") and len(v) > 1)
+        ):
+            if not v.startswith("--") and "p" in v[1:]:
+                has_print = True
+            continue
+        positional.append(a)
+    if has_print or not positional:
+        return _deny_secret(f"{name} による環境変数・シェル変数の表示", _SECRET_ENV_ALT)
+    return ALLOW
+
+
+def _check_printenv(rest: list[Arg]) -> Verdict:
+    if _has_info_flag(rest):
+        return ALLOW
+    names: list[Arg] = []
+    end_opts = False
+    for a in rest:
+        v = a.value
+        if not end_opts and v == "--":
+            end_opts = True
+            continue
+        if not end_opts and v.startswith("-") and len(v) > 1:
+            continue
+        names.append(a)
+    if not names or any(not a.resolved or a.value not in _SAFE_ENV_VARS for a in names):
+        return _deny_secret("printenv による環境変数の表示", _SECRET_ENV_ALT)
+    return ALLOW
+
+
+def _ps_consume_format_opt(
+    rem: str, rest: list[Arg], i: int, format_specs: list[Arg]
+) -> int:
+    if rem:
+        format_specs.append(Arg(rem, rest[i].resolved))
+        return i + 1
+    if i + 1 < len(rest):
+        format_specs.append(rest[i + 1])
+        return i + 2
+    return i + 1
+
+
+def _ps_parse_cluster(
+    cluster: str,
+    rest: list[Arg],
+    i: int,
+    *,
+    is_posix: bool,
+    format_specs: list[Arg],
+    flags: set[str],
+) -> int:
+    val_letters = _PS_SHORT_VALUE_LETTERS if is_posix else frozenset("ptUG")
+    for j, ch in enumerate(cluster):
+        if ch in ("o", "O"):
+            if ch == "O":
+                flags.add("O")
+            return _ps_consume_format_opt(cluster[j + 1 :], rest, i, format_specs)
+        if ch in val_letters:
+            return i + (1 if cluster[j + 1 :] else 2)
+        if is_posix and ch in ("e", "A"):
+            flags.add("posix_all")
+        elif not is_posix and ch == "e":
+            flags.add("env")
+        elif ch in ("f", "F", "l"):
+            flags.add("full")
+        elif ch == "w":
+            flags.add("wide")
+        elif ch in ("a", "u", "x"):
+            flags.add("bsd_all_user")
+    return i + 1
+
+
+def _ps_has_dangerous_format(format_specs: list[Arg]) -> bool:
+    for spec in format_specs:
+        if not spec.resolved:
+            return True
+        if _PS_AIX_DANGEROUS.search(spec.value):
+            return True
+        for part in re.split(r"[,\s]+", spec.value.strip()):
+            if not part:
+                continue
+            col = part.split("=", 1)[0].split(":", 1)[0].strip().lower()
+            if col in _PS_DANGEROUS_COLS:
+                return True
+    return False
+
+
+def _check_ps(rest: list[Arg]) -> Verdict:
+    if _has_info_flag(rest, frozenset({"--info", "-V"})):
+        return ALLOW
+    format_specs: list[Arg] = []
+    flags: set[str] = set()
+    i = 0
+    while i < len(rest):
+        v = rest[i].value
+        if v == "--":
+            break
+        if v.startswith("--"):
+            key, eq, val = v.partition("=")
+            if key == "--format":
+                i = _ps_consume_format_opt(val if eq else "", rest, i, format_specs)
+            elif key in _PS_WITH_VALUE:
+                if key in ("--width", "--cols", "--columns"):
+                    flags.add("wide")
+                i += 1 if eq else 2
+            else:
+                if key == "--full":
+                    flags.add("full")
+                elif key == "--everyone":
+                    flags.add("posix_all")
+                i += 1
+        elif v.startswith("-") and len(v) > 1:
+            i = _ps_parse_cluster(
+                v[1:], rest, i, is_posix=True, format_specs=format_specs, flags=flags
+            )
+        elif re.fullmatch(r"[A-Za-z]+", v):
+            i = _ps_parse_cluster(
+                v, rest, i, is_posix=False, format_specs=format_specs, flags=flags
+            )
+        else:
+            i += 1
+
+    if flags & {"env", "wide", "full", "O", "bsd_all_user"}:
+        return _deny_secret("ps によるプロセス引数・環境変数の表示", _SECRET_PS_ALT)
+    if not format_specs:
+        return _deny_secret("ps による既定列（引数含む）の表示", _SECRET_PS_ALT)
+    if _ps_has_dangerous_format(format_specs):
+        return _deny_secret("ps によるプロセス引数列の表示", _SECRET_PS_ALT)
+    return ALLOW
+
+
+def _check_pgrep(rest: list[Arg]) -> Verdict:
+    if _has_info_flag(rest, frozenset({"-V"})):
+        return ALLOW
+    has_a = False
+    has_l = False
+    has_f = False
+    i = 0
+    while i < len(rest):
+        v = rest[i].value
+        if v == "--":
+            break
+        if v.startswith("--"):
+            key, eq, _ = v.partition("=")
+            if key == "--list-full":
+                has_a = True
+            elif key == "--list-name":
+                has_l = True
+            elif key == "--full":
+                has_f = True
+            elif key in _PGREP_WITH_VALUE and not eq:
+                i += 2
+                continue
+            i += 1
+            continue
+        if v.startswith("-") and len(v) > 1:
+            consumed = False
+            for j, ch in enumerate(v[1:]):
+                if ch in _PGREP_SHORT_VALUE_LETTERS:
+                    i += 1 if v[1 + j + 1 :] else 2
+                    consumed = True
+                    break
+                if ch == "a":
+                    has_a = True
+                elif ch == "l":
+                    has_l = True
+                elif ch == "f":
+                    has_f = True
+            if not consumed:
+                i += 1
+            continue
+        i += 1
+    if has_a or (has_l and has_f):
+        return _deny_secret("pgrep によるプロセス全引数の表示", _SECRET_PS_ALT)
+    return ALLOW
+
+
+_LSOF_SAFE_NO_VAL = frozenset("nPtwblh?vR")
+_LSOF_SAFE_WITH_VAL = frozenset("sF")
+_LSOF_SELECTOR_WITH_VAL = frozenset("pucgdD")
+
+
+def _check_lsof(rest: list[Arg]) -> Verdict:
+    """lsof は対象ポートに限定した -i 照会のみ許可し、OR 合成による無制限一覧を遮断する。"""
+    if _has_info_flag(rest, frozenset({"-h", "-?", "-v"})):
+        return ALLOW
+    has_port_filter = False
+    has_unbounded_net = False
+    has_other_selector = False
+    has_and = False
+    i = 0
+    while i < len(rest):
+        v = rest[i].value
+        if v == "--":
+            if i + 1 < len(rest):
+                has_other_selector = True
+            break
+        if v == "-i":
+            if i + 1 < len(rest) and ":" in rest[i + 1].value:
+                has_port_filter = True
+                i += 2
+            else:
+                has_unbounded_net = True
+                i += 1
+            continue
+        if v.startswith("-i") and len(v) > 2:
+            if ":" in v[2:]:
+                has_port_filter = True
+            else:
+                has_unbounded_net = True
+            i += 1
+            continue
+        if v.startswith("-") and len(v) > 1 and not v.startswith("--"):
+            consumed = False
+            for j, ch in enumerate(v[1:]):
+                if ch == "a":
+                    has_and = True
+                elif ch in _LSOF_SAFE_NO_VAL:
+                    continue
+                elif ch in _LSOF_SAFE_WITH_VAL:
+                    i += 1 if v[1 + j + 1 :] else 2
+                    consumed = True
+                    break
+                else:
+                    has_other_selector = True
+                    if ch in _LSOF_SELECTOR_WITH_VAL:
+                        i += 1 if v[1 + j + 1 :] else 2
+                        consumed = True
+                        break
+            if not consumed:
+                i += 1
+            continue
+        if v.startswith("+") and len(v) > 1:
+            has_other_selector = True
+            i += 2 if v in ("+d", "+D") and i + 1 < len(rest) else 1
+            continue
+        has_other_selector = True
+        i += 1
+    if not has_port_filter or has_unbounded_net or (has_other_selector and not has_and):
+        return _deny_secret("lsof によるオープンファイル一覧の表示", _SECRET_LSOF_ALT)
+    return ALLOW
+
+
+_STDOUT_PATHS = frozenset(
+    {
+        "-",
+        "/dev/stdout",
+        "/dev/stderr",
+        "/dev/fd/1",
+        "/dev/fd/2",
+        "/proc/self/fd/1",
+        "/proc/self/fd/2",
+    }
+)
+
+
+def _curl_write_out_exposes_headers(arg: Arg | None) -> bool:
+    if arg is None:
+        return False
+    if not arg.resolved or arg.value.startswith("@"):
+        return True
+    return bool(_CURL_WRITE_OUT_SECRET.search(arg.value))
+
+
+def _curl_cookie_jar_exposes_stdout(arg: Arg | None) -> bool:
+    if arg is None:
+        return False
+    if not arg.resolved:
+        return True
+    norm = (
+        arg.value
+        if arg.value == "-"
+        else re.sub(r"/+", "/", posixpath.normpath(arg.value))
+    )
+    return norm in _STDOUT_PATHS
+
+
+def _check_curl_secret(rest: list[Arg]) -> Verdict:
+    i = 0
+    while i < len(rest):
+        v = rest[i].value
+        if v == "--":
+            break
+        if v.startswith("--"):
+            key, eq, val = v.partition("=")
+            if key in _CURL_SECRET_FLAGS:
+                return _deny_secret(
+                    "curl による HTTP ヘッダ・詳細トレースの表示", _SECRET_HTTP_ALT
+                )
+            if key in ("--write-out", "--cookie-jar"):
+                val_arg = (
+                    Arg(val, rest[i].resolved)
+                    if eq
+                    else (rest[i + 1] if i + 1 < len(rest) else None)
+                )
+                if key == "--write-out" and _curl_write_out_exposes_headers(val_arg):
+                    return _deny_secret(
+                        "curl --write-out による HTTP ヘッダの表示", _SECRET_HTTP_ALT
+                    )
+                if key == "--cookie-jar" and _curl_cookie_jar_exposes_stdout(val_arg):
+                    return _deny_secret(
+                        "curl --cookie-jar による Cookie の標準出力表示",
+                        _SECRET_HTTP_ALT,
+                    )
+            if key in _CURL_WITH_VALUE and not eq:
+                i += 2
+                continue
+            i += 1
+            continue
+        if v.startswith("-") and len(v) > 1:
+            consumed = False
+            for j, ch in enumerate(v[1:]):
+                if f"-{ch}" in _CURL_SECRET_FLAGS:
+                    return _deny_secret(
+                        "curl による HTTP ヘッダ・詳細トレースの表示", _SECRET_HTTP_ALT
+                    )
+                if ch in ("w", "c"):
+                    rem = v[1 + j + 1 :]
+                    val_arg = (
+                        Arg(rem, rest[i].resolved)
+                        if rem
+                        else (rest[i + 1] if i + 1 < len(rest) else None)
+                    )
+                    if ch == "w" and _curl_write_out_exposes_headers(val_arg):
+                        return _deny_secret(
+                            "curl -w による HTTP ヘッダの表示", _SECRET_HTTP_ALT
+                        )
+                    if ch == "c" and _curl_cookie_jar_exposes_stdout(val_arg):
+                        return _deny_secret(
+                            "curl -c による Cookie の標準出力表示", _SECRET_HTTP_ALT
+                        )
+                    i += 1 if rem else 2
+                    consumed = True
+                    break
+                if ch in _CURL_SHORT_WITH_VALUE:
+                    i += 1 if v[1 + j + 1 :] else 2
+                    consumed = True
+                    break
+            if not consumed:
+                i += 1
+            continue
+        i += 1
+    return ALLOW
+
+
+def _check_wget_secret(rest: list[Arg]) -> Verdict:
+    i = 0
+    while i < len(rest):
+        v = rest[i].value
+        if v == "--":
+            break
+        if v.startswith("--"):
+            key, eq, _ = v.partition("=")
+            if key in _WGET_SECRET_FLAGS:
+                return _deny_secret(
+                    "wget による HTTP ヘッダ・デバッグ情報の表示", _SECRET_HTTP_ALT
+                )
+            if key in _WGET_WITH_VALUE and not eq:
+                i += 2
+                continue
+            i += 1
+            continue
+        if v.startswith("-") and len(v) > 1:
+            consumed = False
+            for j, ch in enumerate(v[1:]):
+                if f"-{ch}" in _WGET_SECRET_FLAGS:
+                    return _deny_secret(
+                        "wget による HTTP ヘッダ・デバッグ情報の表示", _SECRET_HTTP_ALT
+                    )
+                if ch in _WGET_SHORT_WITH_VALUE:
+                    i += 1 if v[1 + j + 1 :] else 2
+                    consumed = True
+                    break
+            if not consumed:
+                i += 1
+            continue
+        i += 1
+    return ALLOW
+
+
+def _check_set_secret(rest: list[Arg]) -> Verdict:
+    if not rest:
+        return _deny_secret("set による全変数の表示", _SECRET_ENV_ALT)
+    return ALLOW
+
+
+_SECRET_EXPOSURE_HANDLERS: dict[str, Callable[[list[Arg]], Verdict]] = {
+    "ps": _check_ps,
+    "pgrep": _check_pgrep,
+    "lsof": _check_lsof,
+    "printenv": _check_printenv,
+    "set": _check_set_secret,
+    "curl": _check_curl_secret,
+    "wget": _check_wget_secret,
+}
+
+
+def _check_search_proc_secret(
+    name: str, rest: list[Arg], cwd: str | None = None
+) -> Verdict:
+    """grep / rg のファイル引数・-f 引数での /proc/*/environ・cmdline 読み取りを遮断する。"""
+    with_value = _GREP_WITH_VALUE if name in _GREP_TOOLS else _RG_WITH_VALUE
+    short_value = (
+        _GREP_SHORT_VALUE_LETTERS if name in _GREP_TOOLS else _RG_SHORT_VALUE_LETTERS
+    )
+    has_explicit_pattern = False
+    positionals: list[Arg] = []
+    i = 0
+    end_opts = False
+    while i < len(rest):
+        v = rest[i].value
+        if not end_opts and v == "--":
+            end_opts = True
+            i += 1
+            continue
+        if not end_opts and v.startswith("--"):
+            key, eq, val = v.partition("=")
+            if key in ("--regexp", "--file"):
+                has_explicit_pattern = True
+                target = val if eq else (rest[i + 1].value if i + 1 < len(rest) else "")
+                if key == "--file" and _is_proc_secret_path(target, cwd):
+                    return _deny_secret(
+                        "/proc 経由のプロセス環境変数・引数の読み取り", _SECRET_PS_ALT
+                    )
+            if key in with_value and not eq:
+                i += 2
+                continue
+            i += 1
+            continue
+        if not end_opts and v.startswith("-") and len(v) > 1:
+            consumed = False
+            for j, ch in enumerate(v[1:]):
+                if ch in ("e", "f"):
+                    has_explicit_pattern = True
+                    rem = v[1 + j + 1 :]
+                    target = (
+                        rem if rem else (rest[i + 1].value if i + 1 < len(rest) else "")
+                    )
+                    if ch == "f" and _is_proc_secret_path(target, cwd):
+                        return _deny_secret(
+                            "/proc 経由のプロセス環境変数・引数の読み取り",
+                            _SECRET_PS_ALT,
+                        )
+                    i += 1 if rem else 2
+                    consumed = True
+                    break
+                if ch in short_value:
+                    i += 1 if v[1 + j + 1 :] else 2
+                    consumed = True
+                    break
+            if not consumed:
+                i += 1
+            continue
+        positionals.append(rest[i])
+        i += 1
+    file_args = positionals if has_explicit_pattern else positionals[1:]
+    for a in file_args:
+        if _is_proc_secret_path(a.value, cwd, allow_glob=True):
+            return _deny_secret(
+                "/proc 経由のプロセス環境変数・引数の読み取り", _SECRET_PS_ALT
+            )
+    return ALLOW
+
+
+def _decide_secret_exposure(
+    name: str, rest: list[Arg], cwd: str | None = None, *, args_unknown: bool = False
+) -> Verdict:
+    """プロセス引数・環境変数・HTTP 認証ヘッダを露出させるコマンドを遮断する。"""
+    handler = _SECRET_EXPOSURE_HANDLERS.get(name)
+    if handler is not None:
+        if args_unknown:
+            return _deny_secret(f"動的引数付きの {name} 実行", _SECRET_PS_ALT)
+        return handler(rest)
+    if name in _SEARCH_TOOLS:
+        return _check_search_proc_secret(name, rest, cwd)
+    if name in _FILE_READ_TOOLS:
+        for a in rest:
+            if _is_proc_secret_path(a.value, cwd, allow_glob=True):
+                return _deny_secret(
+                    "/proc 経由のプロセス環境変数・引数の読み取り",
+                    _SECRET_PS_ALT,
+                )
     return ALLOW
 
 

@@ -143,5 +143,8 @@
         }
       }
     }
-  }
+  },
+  "plugins": [
+    "github:michael-denyer/pstack-claude#main"
+  ]
 }

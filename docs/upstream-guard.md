@@ -42,9 +42,9 @@ Pi の拡張は、終了コード 2（拒否）のときだけ bash を止め、
 
 宛先が禁止の一覧に当たるときに止める。
 
-- PR のマージ: `gh pr merge`（`-R`、URL、作業ディレクトリの既定の宛先、`GH_REPO`、`--auto`、`--admin`）、`gh pr update-branch`
-- GitHub の API での書き換え: `gh api` と `curl` などでの `pulls/N/merge`、`merges`、`merge-upstream`、`git/refs` など `git/*`、`contents/*`、`releases`
-- GraphQL の `enablePullRequestAutoMerge`、`mergePullRequest`、`enqueuePullRequest` など。GraphQL はノード ID で宛先を指すため宛先を決められないものとして扱い、クエリ・変数・読めるファイルなどに禁止の宛先の語があれば止め、無ければ警告して通す（下の「宛先を判定できないとき」）
+- PR の状態変更とマージ: `gh pr merge`（`-R`、URL、作業ディレクトリの既定の宛先、`GH_REPO`、`--auto`、`--admin`）、`gh pr update-branch`、`gh pr ready`（`--undo` を含む）、`gh pr close`（`-c`/`--comment` を含む）、`--draft`/`-d` の無い `gh pr create`
+- GitHub の API での書き換え: `gh api` と `curl` などでの `pulls/N/merge`、`pulls/N` への `state=closed` 指定または中身を判定できない本文での PATCH（確認済みの `body` や `title` だけの更新は通す）、`merges`、`merge-upstream`、`git/refs` など `git/*`、`contents/*`、`releases`
+- GraphQL の `enablePullRequestAutoMerge`、`mergePullRequest`、`enqueuePullRequest`、`markPullRequestReadyForReview`、`convertPullRequestToDraft`、`closePullRequest` など。GraphQL はノード ID で宛先を指すため宛先を決められないものとして扱い、クエリ・変数・読めるファイルなどに禁止の宛先の語があれば止め、無ければ警告して通す（下の「宛先を判定できないとき」）
 - push: `git push`（remote 名、URL、`git@github.com:owner/repo`、`-C`、`--git-dir`、`GIT_DIR`、fetch と push の URL のどちらか、git のエイリアス）、`git send-pack`、`git subtree push`
 - `gh repo sync <宛先>`、`gh release create/edit/delete/upload`、`gh repo delete/rename/archive`
 
@@ -68,7 +68,19 @@ Pi の拡張は、終了コード 2（拒否）のときだけ bash を止め、
 
 警告と拒否は、フックの入口で `~/.local/state/upstream-guard/warnings.log` と `denials.log` に 1 行 1 件の JSON で追記する。許可のうち、推定した場所で決まったものだけは `allows.log` に書く。どの記録にも、判定を決めた場所の出どころ（`cwd_source`：`payload`、`tool_input`、`estimated`、`none`）を書く。推定の候補があったときは、その場所（`hints`）も書く。置き場は 0700、ファイルは 0600 で作り、すでに在るファイルも書く時に 0600 に直す。1 つのファイルが 1 MiB を超えたら `.1` に移し、古い `.1` は捨てる。大きさの確認、移動、追記は、ロックのファイル（`<記録>.lock`）で直列にする。理由の文（記録とモデルへ返す理由と警告）には、コマンドや設定から取った生の値（URL、ヘッダ、`git -c` の値、変数の中身、API のパスなど）を写さない。書くのは、何を見たかを示す固定の文、判定の種類、設定の一覧に在る禁止の宛先の名前、作業ディレクトリだけ。記録には、ほかにコマンドの先頭の語と長さを書く。2 つ目の守りとして、それでも文に入ったときのために、Authorization・Cookie のヘッダの値、認証の方式に続く値、GitHub のトークンの形、`token=` などの値（引用符で囲んだ値は閉じる引用符まで）、URL の `//…@` の部分（`@` が 2 つ以上あれば最後の `@` まで）を伏せる。中身は時刻、セッションの ID、作業ディレクトリ、判定の結果と理由、コマンドの先頭の語、コマンドの長さ、マージと push のどちらに見えたか。コマンドの全文は残さない（本文に秘密が入りうるため）。
 
-`gh pr create`、`comment`、`view`、`review --approve`、issue の操作、読み取り、禁止でない宛先への操作は止めない。
+`gh pr create --draft`（`-d`）、`comment`、`view`、`review --approve`、ドラフト PR の `body`/`title` 更新、issue の操作、読み取り、禁止でない宛先への操作は止めない。
+
+### 秘密露出コマンドの遮断（`secret-guard:`）
+
+ボットとワーカーの実行ログや会話履歴に鍵・トークン・認証ヘッダが残るのを防ぐため、プロセス引数・環境変数・HTTP 認証ヘッダを露出させるコマンドを実行前に決定論的に止める（終了コード 2、理由の先頭は `secret-guard:`）。判定はパイプ・`&&`・`;`・サブシェル・`bash -c`・コマンド置換を展開したあとのコマンド単位で行い、`--body` や `--text`、単一引用符ヒアドキュメントなど非実行文脈の文字列は止めない。
+
+| 分類 | 止めるコマンド | 許可される安全な代替 |
+| --- | --- | --- |
+| プロセス一覧・引数 | `ps aux`、`ps ax`、`ps ux`、`ps -aux`、`ps -ef`、`ps -eF`、`ps -Af`、`ps e`、`ps eww`、`ps ww`、`ps --width`/`--cols`/`--columns`、`ps -O`、`-o`/`--format` の指定が無い `ps`（`ps -p <PID>` を含む）、`-o`/`--format` に `args`/`command`/`cmd`/`cmdline`（`:幅` 付き・AIX 書式 `%a`・未解決変数を含む）を含む呼び出し、`pgrep -a`、`pgrep -fl`/`-lf`、ポート限定のない `lsof`（`-a` なしで他条件を OR 合成するものを含む）、`/proc/*/environ`・`/proc/*/cmdline`（`/proc/*/task/*/environ` 含む）の読み取り・`grep`/`rg` 検索対象指定・入力リダイレクト | `pgrep -f <pattern>`、`pgrep -x <name>`、`pgrep -l <name>`、`ps -p <PID> -o pid=,etime=,stat=`、`ps -p <PID> -o pid,stat,comm`、`lsof -nP -iTCP:<PORT> -sTCP:LISTEN`、`lsof -a -iTCP:<PORT> -p <PID>` |
+| 環境変数・シェル変数 | 後続コマンドの無い `env`（`env`、`env -0`、`env FOO=1`、空コマンドの `env -S ""`）、安全一覧以外の `printenv`、引数なしまたは `-p`/`+p` 付きの `export`・`declare`・`typeset`（`export`、`export -p`、`declare -x`、`declare -p`/`+p`、`typeset -x`/`+p`）、引数なしの `set` | `test -n "${VAR:-}" && echo set`、`printenv PATH`（安全一覧: `PATH`, `HOME`, `USER`, `SHELL`, `PWD`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR`）、`env FOO=1 cmd`、`env -u VAR cmd`、`export FOO=bar`、`export FOO`、`declare -x FOO`、`declare -x FOO=bar`、`set -euo pipefail` |
+| HTTP ヘッダ・トレース | `curl` の `-v`/`--verbose`、`-i`/`--include`/`--show-headers`、`-I`/`--head`、`-D`/`--dump-header`、`--trace`、`--trace-ascii`、`--trace-time`（`-sSv`、`-sSi`、`-sSI` 等の結合短縮フラグを含む）、`-w`/`--write-out` のヘッダ出力指定（`%{header_json}`・`%header{...}`・`@file`・未解決変数）、`wget` の `-d`/`--debug`、`-S`/`--server-response`、`--save-headers` | `curl -sS -o /dev/null -w '%{http_code}\n' <URL>`、`curl -fsSL <URL> -o /tmp/out`、`wget -qO- <URL>` |
+
+`ORCA_AGENT_SESSION_ID` が未設定のオーナー対話セッションでは、秘密露出コマンドの遮断も行わない。
 
 ## 禁止の宛先
 

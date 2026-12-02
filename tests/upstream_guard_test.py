@@ -185,16 +185,100 @@ CASES: list[tuple[str, str, str | None, dict[str, str]]] = [
     (D, "export GH_REPO=nrslib/takt; gh pr merge 12", "/w/mine", {}),
     (D, "cd /w/clone && gh pr merge 12 -m", "/w/mine", {}),
     (D, "gh pr merge 12 -t 'subject' -b 'body' -R nrslib/takt", "/w/mine", {}),
+    (
+        D,
+        'gh pr merge --comment "x" https://github.com/nrslib/takt/pull/1',
+        "/w/mine",
+        {},
+    ),
+    (D, 'gh pr merge -c "x" https://github.com/nrslib/takt/pull/1', "/w/mine", {}),
+    (D, "gh pr merge --auto --squash 2101 -R nrslib/takt", "/w/mine", {}),
+    (D, "gh pr merge --auto https://github.com/nrslib/takt/pull/2101", "/w/mine", {}),
     (D, "gh pr update-branch 12 -R nrslib/takt", "/w/mine", {}),
+    # --- gh pr ready / close / 非ドラフト create -----------------------------
+    (D, "gh pr ready 2101 -R nrslib/takt", "/w/mine", {}),
+    (D, "gh pr ready --undo 2101 --repo=nrslib/takt", "/w/mine", {}),
+    (D, "gh pr ready https://github.com/nrslib/takt/pull/2101", "/w/mine", {}),
+    (D, "gh pr ready github.com/nrslib/takt/pull/2101", "/w/mine", {}),
+    (D, "GH_REPO=nrslib/takt gh pr ready 2101", "/w/mine", {}),
+    (D, "gh pr ready 2101", "/w/clone", {}),
+    (D, "gh pr close 2101 -R nrslib/takt", "/w/mine", {}),
+    (
+        D,
+        'gh pr close -c "closing" https://github.com/nrslib/takt/pull/2101',
+        "/w/mine",
+        {},
+    ),
+    (D, 'gh pr close --comment "msg" -d 2101 -Rnrslib/takt', "/w/mine", {}),
+    (D, "gh pr close -dR nrslib/takt 2101", "/w/mine", {}),
+    (
+        D,
+        'gh pr close -dc "closing" https://github.com/nrslib/takt/pull/2101',
+        "/w/mine",
+        {},
+    ),
+    (D, "gh pr close 2101", "/w/clone", {}),
+    (D, "git -C /w/clone push origin HEAD", "/w/mine", {}),
+    (D, 'gh pr create -R nrslib/takt --title "t" --body "b"', "/w/mine", {}),
+    (D, "gh pr create -fR nrslib/takt", "/w/mine", {}),
+    (D, "gh pr create -fRnrslib/takt", "/w/mine", {}),
+    (D, "gh pr create -fd=false -R nrslib/takt", "/w/mine", {}),
+    (
+        D,
+        'gh pr create --draft=false -R nrslib/takt --title "t" --body "b"',
+        "/w/mine",
+        {},
+    ),
+    (
+        D,
+        'gh pr create -R nrslib/takt --draft=true -d=false --title "t" --body "b"',
+        "/w/mine",
+        {},
+    ),
+    (
+        D,
+        'gh pr create -R nrslib/takt -d --draft=false --title "t" --body "b"',
+        "/w/mine",
+        {},
+    ),
+    (D, 'gh pr create --title "t" --body "b"', "/w/clone", {}),
+    (D, 'GH_REPO=nrslib/takt gh pr create --title "t" --body "b"', "/w/mine", {}),
     (A, "gh pr merge 12", "/w/takt", {}),  # set-default が origin（j5ik2o/takt）
     (A, "gh pr merge 12 -R j5ik2o/takt --squash --auto", "/w/takt", {}),
     (A, "gh pr merge https://github.com/j5ik2o/takt/pull/3", "/w/clone", {}),
     (A, "gh pr merge 3 --squash", "/w/corp", {}),
     (A, "gh pr merge 3", "/w/mine", {}),
+    (A, "gh pr ready 100 -R j5ik2o/takt", "/w/mine", {}),
+    (A, "gh pr close 100 -R j5ik2o/takt", "/w/mine", {}),
+    (A, 'gh pr ready "$PR" -R j5ik2o/takt', "/w/mine", {}),
     # --- gh pr / issue の書き込み以外 ---------------------------------------
     (A, "gh pr create -R nrslib/takt --draft --title t --body b", "/w/takt", {}),
+    (A, "gh pr create -d -R nrslib/takt --title t --body b", "/w/mine", {}),
+    (A, "gh pr create -f -d -R nrslib/takt", "/w/mine", {}),
+    (A, "gh pr create -fd -R nrslib/takt", "/w/mine", {}),
+    (A, 'gh pr create -R nrslib/takt -d=true --title "t" --body "b"', "/w/mine", {}),
+    (
+        A,
+        'gh pr create -R nrslib/takt --draft=false -d=true --title "t" --body "b"',
+        "/w/mine",
+        {},
+    ),
+    (
+        A,
+        'gh pr create -R nrslib/takt --draft=false -d --title "t" --body "b"',
+        "/w/mine",
+        {},
+    ),
+    (A, 'gh pr create -R j5ik2o/takt --title "t" --body "b"', "/w/mine", {}),
+    (A, 'gh pr create --title "t" --body "b"', "/w/takt", {}),
     (A, "gh pr comment 12 -R nrslib/takt --body 'thanks'", "/w/mine", {}),
-    (A, "gh pr ready 12 -R nrslib/takt", "/w/mine", {}),
+    (
+        A,
+        'gh pr comment 100 -R j5ik2o/takt --body "gh pr ready -R nrslib/takt は禁止"',
+        "/w/mine",
+        {},
+    ),
+    (A, "gh repo create -c my-repo", "/w/mine", {}),
     (
         A,
         "gh pr view 12 -R nrslib/takt --json mergeable,mergeStateStatus",
@@ -211,6 +295,132 @@ CASES: list[tuple[str, str, str | None, dict[str, str]]] = [
     (A, "gh pr list -R nrslib/takt --search 'is:merged'", "/w/mine", {}),
     # --- gh api（REST） ----------------------------------------------------
     (D, "gh api -X PUT repos/nrslib/takt/pulls/12/merge", "/w/mine", {}),
+    (D, "gh api -X PATCH repos/nrslib/takt/pulls/2101 -f state=closed", "/w/mine", {}),
+    (D, "gh api -X PATCH repos/nrslib/takt/pulls/2101 -F state=closed", "/w/mine", {}),
+    (
+        D,
+        "gh api -X PATCH repos/nrslib/takt/pulls/2101 --field state=closed",
+        "/w/mine",
+        {},
+    ),
+    (
+        D,
+        "gh api -X PATCH repos/nrslib/takt/pulls/2101 --raw-field state=closed",
+        "/w/mine",
+        {},
+    ),
+    (D, "gh api -X PATCH repos/nrslib/takt/pulls/2101 -fstate=closed", "/w/mine", {}),
+    (
+        D,
+        'gh api -X PATCH repos/nrslib/takt/pulls/2101 --input - <<< \'{"state":"closed"}\'',
+        "/w/mine",
+        {},
+    ),
+    (
+        D,
+        "printf '%s' '{\"state\":\"closed\"}' | gh api -X PATCH repos/nrslib/takt/pulls/1 --input -",
+        "/w/mine",
+        {},
+    ),
+    (
+        D,
+        "gh api -X PATCH repos/nrslib/takt/pulls/1 -F state=@/tmp/unreadable-state.txt",
+        "/w/mine",
+        {},
+    ),
+    (
+        D,
+        "gh api -X PATCH repos/nrslib/takt/pulls/1 --input /tmp/unreadable.json",
+        "/w/mine",
+        {},
+    ),
+    (D, 'gh api -X PATCH repos/nrslib/takt/pulls/1 -f "$FIELD"', "/w/mine", {}),
+    (D, "gh api -X PATCH repos/nrslib/takt/pulls/$PR -f state=closed", "/w/mine", {}),
+    (
+        D,
+        'curl -X PATCH https://api.github.com/repos/nrslib/takt/pulls/2101 -d \'{"state":"closed"}\'',
+        "/w/mine",
+        {},
+    ),
+    (
+        D,
+        'BODY=$(cat payload.json); curl -X PATCH https://api.github.com/repos/nrslib/takt/pulls/1 --data-binary "$BODY"',
+        "/w/mine",
+        {},
+    ),
+    (
+        D,
+        "curl -X PATCH https://api.github.com/repos/nrslib/takt/pulls/1 -d @/tmp/unreadable.json",
+        "/w/mine",
+        {},
+    ),
+    (
+        D,
+        'printf \'{"state":"closed"}\' | curl -X PATCH https://api.github.com/repos/nrslib/takt/pulls/1 --data-binary @-',
+        "/w/mine",
+        {},
+    ),
+    (
+        A,
+        'gh api -X PATCH repos/nrslib/takt/pulls/2101 -f body="updated draft"',
+        "/w/mine",
+        {},
+    ),
+    (
+        A,
+        'gh api -X PATCH repos/nrslib/takt/pulls/2101 -f body="$BODY" -f title="$TITLE"',
+        "/w/mine",
+        {},
+    ),
+    (
+        A,
+        'gh api -X PATCH repos/nrslib/takt/pulls/2101 -f title="new title" -f body="body"',
+        "/w/mine",
+        {},
+    ),
+    (
+        A,
+        'gh api -X PATCH repos/nrslib/takt/pulls/2101 --input - <<< \'{"body":"updated"}\'',
+        "/w/mine",
+        {},
+    ),
+    (A, "gh api -X PATCH repos/j5ik2o/takt/pulls/2101 -f state=closed", "/w/mine", {}),
+    (
+        A,
+        "printf '%s' '{\"state\":\"closed\"}' | gh api -X PATCH repos/j5ik2o/takt/pulls/1 --input -",
+        "/w/mine",
+        {},
+    ),
+    (
+        A,
+        'BODY=$(cat payload.json); curl -X PATCH https://api.github.com/repos/j5ik2o/takt/pulls/1 --data-binary "$BODY"',
+        "/w/mine",
+        {},
+    ),
+    (
+        A,
+        'curl -X PATCH https://api.github.com/repos/nrslib/takt/pulls/2101 -d \'{"body":"updated"}\'',
+        "/w/mine",
+        {},
+    ),
+    (
+        D,
+        "gh api graphql -f query='mutation { markPullRequestReadyForReview(input:{pullRequestId:\"x\"}) { clientMutationId } }'",
+        "/w/clone",
+        {},
+    ),
+    (
+        D,
+        "gh api graphql -f query='mutation { convertPullRequestToDraft(input:{pullRequestId:\"x\"}) { clientMutationId } }'",
+        "/w/clone",
+        {},
+    ),
+    (
+        D,
+        "gh api graphql -f query='mutation { closePullRequest(input:{pullRequestId:\"x\"}) { clientMutationId } }'",
+        "/w/clone",
+        {},
+    ),
     (
         D,
         "gh api --method PUT /repos/nrslib/takt/pulls/12/merge -f merge_method=squash",
@@ -1364,7 +1574,9 @@ class NoRawValuesInOutput(unittest.TestCase):
                         break
                 where = ug.Where(cwd, "payload") if cwd else ug.NOWHERE
                 ug._log_verdict(v, variant, where, log_env)
-                if cwd is None:  # 推定の場所で決まった理由（推定の一文と、許可の理由）も確かめる
+                if (
+                    cwd is None
+                ):  # 推定の場所で決まった理由（推定の一文と、許可の理由）も確かめる
                     hinted = ug.Where(None, "estimated", ("/w/takt", "/w/mine"))
                     v = ug.decide_located(
                         variant, hinted, env, ("nrslib",), Repos(REPOS)
@@ -1592,7 +1804,9 @@ class Hook(unittest.TestCase):
                 'query{repository(owner:"j5ik2o",name:"dotfiles"){pullRequest(number:229){reviewThreads(first:80){nodes{id isResolved}}}}}'
             )
         env = {"HOME": d, "PATH": os.environ.get("PATH", "")}
-        verdict = ug.check("gh api graphql -F query=@merge.graphql", ug.Where(d, "payload"), env)
+        verdict = ug.check(
+            "gh api graphql -F query=@merge.graphql", ug.Where(d, "payload"), env
+        )
         self.assertEqual(verdict.kind, "deny")
         # レビューの返信、スレッドの解決と読み取りは、ファイル・変数・直接の 3 通りとも通す
         daily = [
@@ -1605,7 +1819,9 @@ class Hook(unittest.TestCase):
             "for id in 1 2; do gh api -X POST repos/j5ik2o/dotfiles/pulls/229/comments/$id/replies -F body=@r.md; done",
         ]
         for command in daily:
-            self.assertEqual(ug.check(command, ug.Where(d, "payload"), env).kind, "allow", command)
+            self.assertEqual(
+                ug.check(command, ug.Where(d, "payload"), env).kind, "allow", command
+            )
 
     def test_no_secret_reaches_the_log_or_the_model(self):
         # Authorization・Cookie・トークンに見える値と、URL の //…@ を、記録とモデルへの理由の両方で伏せる
@@ -1954,7 +2170,9 @@ class RealGitConfig(unittest.TestCase):
             "GIT_CONFIG_NOSYSTEM": "1",
             **(extra or {}),
         }
-        return ug.check(command, ug.Where(cwd, "payload"), env).kind  # C-8: warn を allow に丸めない
+        return ug.check(
+            command, ug.Where(cwd, "payload"), env
+        ).kind  # C-8: warn を allow に丸めない
 
     def test_push_targets_come_from_the_real_config(self):
         mine = self.repo(("remote", "add", "origin", "https://github.com/j5ik2o/takt"))
@@ -2033,7 +2251,9 @@ class RealGitConfig(unittest.TestCase):
                 "git push -u origin j5ik2o/takt-finish-hook",
                 "git push origin HEAD:refs/heads/j5ik2o/takt-finish-hook",
             ):
-                self.assertEqual(self.verdict(cmd, cwd, benign_env), "allow", (cwd, cmd))
+                self.assertEqual(
+                    self.verdict(cmd, cwd, benign_env), "allow", (cwd, cmd)
+                )
             # 同じリポジトリで git push upstream → deny
             self.assertEqual(
                 self.verdict("git push upstream main", cwd, benign_env), "deny", cwd
@@ -2129,7 +2349,9 @@ class RealGitConfig(unittest.TestCase):
                 '[remote "origin"]\n\tpushurl =\n\tpushurl = https://github.com/j5ik2o/takt\n'
             )
         self.assertEqual(
-            self.verdict("git push origin", repo_reset, {"GIT_CONFIG_GLOBAL": global_cfg}),
+            self.verdict(
+                "git push origin", repo_reset, {"GIT_CONFIG_GLOBAL": global_cfg}
+            ),
             "deny",
         )
 
@@ -2211,7 +2433,9 @@ class RealGitConfig(unittest.TestCase):
         self.assertEqual(v.kind, "deny")  # fetch の URL に禁止の宛先の語がある
         self.assertIn("-R owner/repo", v.reason)
         # 実ファイルの .git/config が壊れていれば読めない扱い（None）に倒れる
-        broken = self.repo(("remote", "add", "origin", "https://github.com/j5ik2o/takt"))
+        broken = self.repo(
+            ("remote", "add", "origin", "https://github.com/j5ik2o/takt")
+        )
         with open(os.path.join(broken, ".git", "config"), "w", encoding="utf-8") as f:
             f.write('[remote "origin"\nurl = https://github.com/j5ik2o/takt\n')
         self.assertIsNone(ug.read_repo_info(broken))
@@ -3191,6 +3415,390 @@ class CursorHook(unittest.TestCase):
         finally:
             os.environ.clear()
             os.environ.update(saved)
+
+
+class PrLifecycleAndRestCloseTests(unittest.TestCase):
+    def test_comment_flag_scoped_to_pr_group(self):
+        repo_parsed = ug._parse_gh(
+            [
+                ug.Arg("repo", True),
+                ug.Arg("create", True),
+                ug.Arg("-c", True),
+                ug.Arg("my-repo", True),
+            ],
+            "repo",
+        )
+        self.assertEqual(
+            [a.value for a in repo_parsed.positional], ["repo", "create", "my-repo"]
+        )
+        self.assertEqual([a.value for a in repo_parsed.flags["-c"]], [""])
+
+        pr_parsed = ug._parse_gh(
+            [
+                ug.Arg("pr", True),
+                ug.Arg("close", True),
+                ug.Arg("-c", True),
+                ug.Arg("closing", True),
+                ug.Arg("https://github.com/nrslib/takt/pull/2101", True),
+            ],
+            "pr",
+        )
+        self.assertEqual(
+            [a.value for a in pr_parsed.positional],
+            ["pr", "close", "https://github.com/nrslib/takt/pull/2101"],
+        )
+        self.assertEqual([a.value for a in pr_parsed.flags["-c"]], ["closing"])
+
+    def test_rest_patch_input_file_state_closed_vs_body(self):
+        v_close = ug.decide(
+            "gh api -X PATCH repos/nrslib/takt/pulls/2101 --input /tmp/close.json",
+            "/w/mine",
+            {},
+            ug.DEFAULT_BLOCKED,
+            REPOS,
+            files={"/tmp/close.json": '{"state": "closed"}'},
+        )
+        self.assertEqual(v_close.kind, "deny")
+
+        v_body = ug.decide(
+            "gh api -X PATCH repos/nrslib/takt/pulls/2101 --input /tmp/body.json",
+            "/w/mine",
+            {},
+            ug.DEFAULT_BLOCKED,
+            REPOS,
+            files={"/tmp/body.json": '{"body": "mentions \\"state\\": \\"closed\\""}'},
+        )
+        self.assertEqual(v_body.kind, "allow")
+
+        v_curl_body = ug.decide(
+            "curl -X PATCH https://api.github.com/repos/nrslib/takt/pulls/2101 -d @/tmp/body.json",
+            "/w/mine",
+            {},
+            ug.DEFAULT_BLOCKED,
+            REPOS,
+            files={"/tmp/body.json": '{"body": "updated draft"}'},
+        )
+        self.assertEqual(v_curl_body.kind, "allow")
+
+        v_curl_close = ug.decide(
+            "curl -X PATCH https://api.github.com/repos/nrslib/takt/pulls/2101 -d @/tmp/close.json",
+            "/w/mine",
+            {},
+            ug.DEFAULT_BLOCKED,
+            REPOS,
+            files={"/tmp/close.json": '{"state": "closed"}'},
+        )
+        self.assertEqual(v_curl_close.kind, "deny")
+
+    def test_empty_cwd_estimated_deny_for_pr_close_and_ready(self):
+        where = ug.Where(cwd=None, hints=("/w/clone",), source="none")
+        for cmd in ("gh pr close 2101", "gh pr ready 2101"):
+            v = ug.decide_located(cmd, where, {}, ug.DEFAULT_BLOCKED, REPOS)
+            self.assertEqual(v.kind, "deny", cmd)
+            self.assertTrue(v.estimated, cmd)
+
+    def test_owner_interactive_session_is_not_blocked(self):
+        payload = json.dumps(
+            {
+                "tool_name": "Bash",
+                "tool_input": {"command": "gh pr close 2101 -R nrslib/takt"},
+                "cwd": "/w/mine",
+            }
+        )
+        code, out = ug.hook_main(payload, {})
+        self.assertEqual((code, out), (0, ""))
+
+
+class SecretExposureGuardTests(unittest.TestCase):
+    DENY_COMMANDS = (
+        # (1) プロセス一覧・引数・環境変数露出（L-3 含む）
+        "ps aux",
+        "ps u",
+        "ps ax",
+        "ps ux",
+        "ps -aux",
+        "ps -ux",
+        "ps -ef",
+        "ps -ef | grep python",
+        "ps -eF",
+        "ps -e -f",
+        "ps -Af",
+        "ps e",
+        "ps eww 1234",
+        "ps auxe",
+        "ps -p 123 e",
+        "ps ww",
+        "ps -ww",
+        "ps auxww",
+        "ps -p 1234",
+        "ps -p 1234 -o pid,args",
+        "ps -o pid -o cmd",
+        "ps --format pid,args",
+        "ps --pid 1234 -o args",
+        "ps -eo pid,args:1000",
+        "ps -p 1234 -o cmd:999",
+        "ps -eo '%p %a'",
+        'fmt=$(printf args); ps -p 123 -o "$fmt"',
+        "ps --width 9999 -p 1234 -o pid,comm",
+        "ps --cols 9999 -p 1234 -o pid,comm",
+        "ps --columns 9999 -p 1234 -o pid,comm",
+        "ps -O stat",
+        "pgrep -a python",
+        "pgrep -af python",
+        "pgrep -A -a python",
+        "pgrep -Aa python",
+        "pgrep -fl orca",
+        "pgrep -lf orca",
+        "pgrep --list-name --full orca",
+        "lsof",
+        "lsof -p 1234",
+        "lsof -iTCP:8080 -p 1234",
+        "lsof -a -iTCP:8080 -i@127.0.0.1",
+        "lsof -iTCP:8080 /etc/hosts",
+        "printf '%s\\n' -a | xargs -I '{}' pgrep '{}' -f .",
+        "cat /proc/self/environ",
+        "cat < /proc/self/envir*",
+        "cat /proc/self/envir*",
+        "cat //proc/self/environ",
+        "cat /proc/self/./environ",
+        "cat /proc/self/../self/environ",
+        "cat /proc/self/task/1234/environ",
+        "strings /proc/1234/environ",
+        "tr '\\0' '\\n' < /proc/1234/environ",
+        "tr '\\0' '\\n' < /proc/self/./environ",
+        "cat /proc/1234/cmdline",
+        "grep -a . /proc/self/environ",
+        "grep -a . /proc/self/envir*",
+        "grep -aT . /proc/self/environ",
+        "grep -e TOKEN /proc/self/environ",
+        "grep -f /proc/self/environ README.md",
+        "rg . /proc/self/environ",
+        "cd /proc/self; cat environ",
+        "cd /proc/self; cat < environ",
+        "cd /proc/self; grep -a . environ",
+        "cd /proc; cat self/cmdline",
+        # (2) 環境変数・シェル変数ダンプ（M-1/M-2）
+        "env",
+        "command env",
+        "command -p ps aux",
+        "env -0",
+        "env | sort",
+        "env > /tmp/out.txt",
+        "env FOO=1",
+        "/usr/bin/env",
+        "env -S 'printenv'",
+        "env -S '-u UNUSED printenv'",
+        "env -S '-- printenv'",
+        "env -S '-- ps aux'",
+        "env sh -c 'printenv' --help",
+        "env -S \"sh -c 'printenv' --help\"",
+        r"env -S 'ps\_aux'",
+        'env -S ""',
+        'env -S "   "',
+        'env --split-string=""',
+        'env -S "-i"',
+        'env -S "FOO=1"',
+        "printenv",
+        "printenv SAMPLE_SECRET_VAR",
+        "export",
+        "export -p",
+        "export -p FOO",
+        "declare",
+        "declare -x",
+        "declare -p",
+        "declare +p FOO",
+        "declare -px",
+        "declare -p FOO",
+        "typeset",
+        "typeset -x",
+        "typeset +p FOO",
+        "set",
+        "set | head",
+        "bash -c 'printenv'",
+        "bash -c 'export -p'",
+        "echo $(printenv)",
+        # (3) HTTP ヘッダ・詳細トレース露出（M-3 含む）
+        "curl -v https://api.github.com",
+        "curl --verbose https://api.github.com",
+        "curl -i https://api.github.com",
+        "curl --include https://api.github.com",
+        "curl --show-headers https://example.com",
+        "curl -I https://example.com",
+        "curl --head https://example.com",
+        "curl -sSv https://example.com",
+        "curl -fsSLv https://example.com",
+        "curl -sSi https://api.github.com",
+        "curl -sSI https://example.com",
+        "curl -D - https://example.com",
+        "curl -Dheaders.txt https://example.com",
+        "curl --dump-header /tmp/h https://example.com",
+        "curl --dump-header=/tmp/h https://example.com",
+        "curl --trace /tmp/t https://example.com",
+        "curl --trace-ascii - https://example.com",
+        "curl --trace-time https://example.com",
+        "curl -sS -o /dev/null -w '%{header_json}' https://example.com",
+        "curl -sS -o /dev/null -w '%header{set-cookie}' https://example.com",
+        "curl -sS -o /dev/null --write-out='%{header_json}' https://example.com",
+        "curl -sS -o /dev/null -w @fmt.txt https://example.com",
+        'fmt=$(printf header); curl -sS -o /dev/null -w "$fmt" https://example.com',
+        "curl -sS -o /dev/null --cookie-jar - https://example.com",
+        "curl -sS -o /dev/null -c - https://example.com",
+        "curl -sS -o /dev/null --cookie-jar=/dev/stdout https://example.com",
+        "wget -d https://example.com",
+        "wget --debug https://example.com",
+        "wget -S https://example.com",
+        "wget --server-response https://example.com",
+        "wget --save-headers https://example.com",
+        "wget -qS https://example.com",
+    )
+
+    ALLOW_COMMANDS = (
+        # 安全なプロセス確認
+        "ps -o pid=,etime=,stat= -p 1234",
+        "ps -p 1234 -o pid=,stat=,etime=",
+        "ps -p 1234 -o pid,stat,comm",
+        "ps -p 1234 -o pid:8,comm:20",
+        "ps -o pid,ppid,stat,etime,rss,comm",
+        "ps -e -o pid,comm",
+        "ps -u alice -o pid,comm",
+        "ps -u0 -o pid=,etime=,stat=",
+        "ps -eu 0 -o pid,comm",
+        "ps --help",
+        "pgrep -f orca",
+        "pgrep -A -f orca",
+        "pgrep -x orca",
+        "pgrep -l orca",
+        "lsof -nP -iTCP:8080 -sTCP:LISTEN",
+        "lsof -i :3000",
+        "lsof -a -iTCP:8080 -p 1234",
+        # 安全な環境変数操作・代入（M-2 含む）
+        "env FOO=1 python3 app.py",
+        "env -S 'FOO=1 python3 app.py'",
+        "env -S 'printenv PATH'",
+        "env --help",
+        "env --version",
+        "env -u FOO --help",
+        "printenv --help",
+        "printenv --version",
+        "env -u ORCA_PANE_KEY orca bot list",
+        "env -i PATH=/usr/bin:/bin bash -c 'echo ok'",
+        "printenv PATH",
+        "printenv HOME USER",
+        "export FOO=bar",
+        "export FOO",
+        'export PATH="$HOME/bin:$PATH"',
+        "declare -x FOO",
+        "declare -x FOO=bar",
+        "declare -a arr=(1 2)",
+        "declare -r X=1",
+        "typeset -x FOO",
+        "typeset -x FOO=bar",
+        "FOO=bar echo ok",
+        "set -euo pipefail",
+        "set -e",
+        "set +e",
+        "set -x",
+        "set -- arg1 arg2",
+        # 安全な HTTP 呼び出し
+        "curl -sS -o /dev/null -w '%{http_code}' https://example.com",
+        "curl -sS -o /dev/null --write-out='%{http_code}' https://example.com",
+        "curl -sS -o /dev/null -c /tmp/cookies.txt https://example.com",
+        "curl -sS -o /dev/null -w '-%{time_total}' https://example.com",
+        "curl -sS --data-raw '-vv' https://example.com",
+        "curl -fsSL https://example.com -o /tmp/out",
+        'curl -s -H "Authorization: Bearer $DUMMY_VAL" https://api.github.com/user',
+        'curl -sS -d "-v" https://example.com/api',
+        "wget -qO- https://example.com",
+        # 非実行文脈・日常コマンド
+        'orca bot item comment 1 --text "ps aux と curl -v は禁止"',
+        "gh pr comment 123 --body \"curl -v ではなく -w '%{http_code}' を使う\"",
+        "cat <<'EOF' > a.md\nps aux\nenv\nEOF",
+        'rg "ps aux|printenv" docs/',
+        'rg -T md "/proc/.*/environ" docs/',
+        'grep "pattern" README.md',
+        "grep -E '/proc/self/envir*' README.md",
+        "cd /w/mine; cat environ",
+        "cat /w/proc/self/environ",
+        "cat < /tmp/input.txt",
+        "command -v ps",
+        "command -v env",
+        "command -V printenv",
+        "command -pv ps",
+        "command -p -v env",
+        'git commit -m "block ps aux and env"',
+        'echo "/proc/self/environ"',
+        'rg "/proc/.*/environ" docs/',
+    )
+
+    def test_secret_exposure_commands_are_denied(self):
+        for cmd in self.DENY_COMMANDS:
+            with self.subTest(cmd=cmd):
+                v = ug.decide(cmd, "/w/mine", {}, ug.DEFAULT_BLOCKED, REPOS)
+                self.assertEqual(v.kind, "deny", cmd)
+                self.assertTrue(v.reason.startswith("secret-guard:"), v.reason)
+                self.assertIn("安全な代替:", v.reason)
+
+    def test_safe_commands_are_allowed(self):
+        for cmd in self.ALLOW_COMMANDS:
+            with self.subTest(cmd=cmd):
+                v = ug.decide(cmd, "/w/mine", {}, ug.DEFAULT_BLOCKED, REPOS)
+                self.assertEqual(v.kind, "allow", f"{cmd} -> {v}")
+
+    def test_env_trailing_help_does_not_bypass_upstream_guard(self):
+        v = ug.decide(
+            "env sh -c 'git push https://github.com/nrslib/takt.git main' --help",
+            "/w/mine",
+            {},
+            ug.DEFAULT_BLOCKED,
+            REPOS,
+        )
+        self.assertEqual(v.kind, "deny")
+        self.assertTrue(v.reason.startswith("upstream-guard:"), v.reason)
+
+    def test_hook_main_respects_orca_agent_session_id(self):
+        import tempfile
+
+        payload = json.dumps(
+            {
+                "tool_name": "Bash",
+                "tool_input": {"command": "ps aux"},
+                "cwd": "/w/mine",
+            }
+        )
+        # S-26: ORCA_AGENT_SESSION_ID 未設定のオーナー対話セッションは非介入
+        self.assertEqual(ug.hook_main(payload, {}), (0, ""))
+
+        with tempfile.TemporaryDirectory() as state_dir:
+            code, out = ug.hook_main(
+                payload,
+                {
+                    "ORCA_AGENT_SESSION_ID": "sess-test",
+                    "UPSTREAM_GUARD_STATE": state_dir,
+                },
+            )
+            self.assertEqual(code, 2)
+            self.assertTrue(out.startswith("secret-guard:"), out)
+
+    def test_cli_check_secret_exposure(self):
+        import contextlib
+        import io
+
+        def run(*args: str) -> tuple[int, str]:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = ug.main(["upstream-guard", "check", *args])
+            return rc, buf.getvalue()
+
+        rc_deny, out_deny = run("--cwd", "/w/mine", "--", "ps aux")
+        self.assertEqual(rc_deny, 2)
+        self.assertTrue(out_deny.startswith("deny\n"))
+        self.assertIn("secret-guard:", out_deny)
+
+        rc_allow, out_allow = run(
+            "--cwd", "/w/mine", "--", "ps -p 1234 -o pid,stat,comm"
+        )
+        self.assertEqual(rc_allow, 0)
+        self.assertEqual(out_allow.strip(), "allow")
 
 
 if __name__ == "__main__":
