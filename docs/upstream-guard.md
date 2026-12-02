@@ -70,6 +70,18 @@ Pi の拡張は、終了コード 2（拒否）のときだけ bash を止め、
 
 `gh pr create --draft`（`-d`）、`comment`、`view`、`review --approve`、ドラフト PR の `body`/`title` 更新、issue の操作、読み取り、禁止でない宛先への操作は止めない。
 
+### 秘密露出コマンドの遮断（`secret-guard:`）
+
+ボットとワーカーの実行ログや会話履歴に鍵・トークン・認証ヘッダが残るのを防ぐため、プロセス引数・環境変数・HTTP 認証ヘッダを露出させるコマンドを実行前に決定論的に止める（終了コード 2、理由の先頭は `secret-guard:`）。判定はパイプ・`&&`・`;`・サブシェル・`bash -c`・コマンド置換を展開したあとのコマンド単位で行い、`--body` や `--text`、単一引用符ヒアドキュメントなど非実行文脈の文字列は止めない。
+
+| 分類 | 止めるコマンド | 許可される安全な代替 |
+| --- | --- | --- |
+| プロセス一覧・引数 | `ps aux`、`ps ax`、`ps ux`、`ps -aux`、`ps -ef`、`ps -eF`、`ps -Af`、`ps e`、`ps eww`、`ps ww`、`ps --width`/`--cols`/`--columns`、`ps -O`、`-o`/`--format` の指定が無い `ps`（`ps -p <PID>` を含む）、`-o`/`--format` に `args`/`command`/`cmd`/`cmdline`（`:幅` 付き・AIX 書式 `%a`・未解決変数を含む）を含む呼び出し、`pgrep -a`、`pgrep -fl`/`-lf`、ポート限定のない `lsof`（`-a` なしで他条件を OR 合成するものを含む）、`/proc/*/environ`・`/proc/*/cmdline`（`/proc/*/task/*/environ` 含む）の読み取り・`grep`/`rg` 検索対象指定・入力リダイレクト | `pgrep -f <pattern>`、`pgrep -x <name>`、`pgrep -l <name>`、`ps -p <PID> -o pid=,etime=,stat=`、`ps -p <PID> -o pid,stat,comm`、`lsof -nP -iTCP:<PORT> -sTCP:LISTEN`、`lsof -a -iTCP:<PORT> -p <PID>` |
+| 環境変数・シェル変数 | 後続コマンドの無い `env`（`env`、`env -0`、`env FOO=1`、空コマンドの `env -S ""`）、安全一覧以外の `printenv`、引数なしまたは `-p`/`+p` 付きの `export`・`declare`・`typeset`（`export`、`export -p`、`declare -x`、`declare -p`/`+p`、`typeset -x`/`+p`）、引数なしの `set` | `test -n "${VAR:-}" && echo set`、`printenv PATH`（安全一覧: `PATH`, `HOME`, `USER`, `SHELL`, `PWD`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR`）、`env FOO=1 cmd`、`env -u VAR cmd`、`export FOO=bar`、`export FOO`、`declare -x FOO`、`declare -x FOO=bar`、`set -euo pipefail` |
+| HTTP ヘッダ・トレース | `curl` の `-v`/`--verbose`、`-i`/`--include`/`--show-headers`、`-I`/`--head`、`-D`/`--dump-header`、`--trace`、`--trace-ascii`、`--trace-time`（`-sSv`、`-sSi`、`-sSI` 等の結合短縮フラグを含む）、`-w`/`--write-out` のヘッダ出力指定（`%{header_json}`・`%header{...}`・`@file`・未解決変数）、`wget` の `-d`/`--debug`、`-S`/`--server-response`、`--save-headers` | `curl -sS -o /dev/null -w '%{http_code}\n' <URL>`、`curl -fsSL <URL> -o /tmp/out`、`wget -qO- <URL>` |
+
+`ORCA_AGENT_SESSION_ID` が未設定のオーナー対話セッションでは、秘密露出コマンドの遮断も行わない。
+
 ## 禁止の宛先
 
 既定の一覧は `scripts/upstream_guard.py` の `DEFAULT_BLOCKED`。`owner` か `owner/repo` で書き、大文字小文字は区別しない。足すときは次のどちらかを使う。どちらも足すだけで、既定の一覧を減らす手段はない。

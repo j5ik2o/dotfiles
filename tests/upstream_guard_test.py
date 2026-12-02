@@ -3509,6 +3509,298 @@ class PrLifecycleAndRestCloseTests(unittest.TestCase):
         self.assertEqual((code, out), (0, ""))
 
 
+class SecretExposureGuardTests(unittest.TestCase):
+    DENY_COMMANDS = (
+        # (1) プロセス一覧・引数・環境変数露出（L-3 含む）
+        "ps aux",
+        "ps u",
+        "ps ax",
+        "ps ux",
+        "ps -aux",
+        "ps -ux",
+        "ps -ef",
+        "ps -ef | grep python",
+        "ps -eF",
+        "ps -e -f",
+        "ps -Af",
+        "ps e",
+        "ps eww 1234",
+        "ps auxe",
+        "ps -p 123 e",
+        "ps ww",
+        "ps -ww",
+        "ps auxww",
+        "ps -p 1234",
+        "ps -p 1234 -o pid,args",
+        "ps -o pid -o cmd",
+        "ps --format pid,args",
+        "ps --pid 1234 -o args",
+        "ps -eo pid,args:1000",
+        "ps -p 1234 -o cmd:999",
+        "ps -eo '%p %a'",
+        'fmt=$(printf args); ps -p 123 -o "$fmt"',
+        "ps --width 9999 -p 1234 -o pid,comm",
+        "ps --cols 9999 -p 1234 -o pid,comm",
+        "ps --columns 9999 -p 1234 -o pid,comm",
+        "ps -O stat",
+        "pgrep -a python",
+        "pgrep -af python",
+        "pgrep -A -a python",
+        "pgrep -Aa python",
+        "pgrep -fl orca",
+        "pgrep -lf orca",
+        "pgrep --list-name --full orca",
+        "lsof",
+        "lsof -p 1234",
+        "lsof -iTCP:8080 -p 1234",
+        "lsof -a -iTCP:8080 -i@127.0.0.1",
+        "lsof -iTCP:8080 /etc/hosts",
+        "printf '%s\\n' -a | xargs -I '{}' pgrep '{}' -f .",
+        "cat /proc/self/environ",
+        "cat < /proc/self/envir*",
+        "cat /proc/self/envir*",
+        "cat //proc/self/environ",
+        "cat /proc/self/./environ",
+        "cat /proc/self/../self/environ",
+        "cat /proc/self/task/1234/environ",
+        "strings /proc/1234/environ",
+        "tr '\\0' '\\n' < /proc/1234/environ",
+        "tr '\\0' '\\n' < /proc/self/./environ",
+        "cat /proc/1234/cmdline",
+        "grep -a . /proc/self/environ",
+        "grep -a . /proc/self/envir*",
+        "grep -aT . /proc/self/environ",
+        "grep -e TOKEN /proc/self/environ",
+        "grep -f /proc/self/environ README.md",
+        "rg . /proc/self/environ",
+        "cd /proc/self; cat environ",
+        "cd /proc/self; cat < environ",
+        "cd /proc/self; grep -a . environ",
+        "cd /proc; cat self/cmdline",
+        # (2) 環境変数・シェル変数ダンプ（M-1/M-2）
+        "env",
+        "command env",
+        "command -p ps aux",
+        "env -0",
+        "env | sort",
+        "env > /tmp/out.txt",
+        "env FOO=1",
+        "/usr/bin/env",
+        "env -S 'printenv'",
+        "env -S '-u UNUSED printenv'",
+        "env -S '-- printenv'",
+        "env -S '-- ps aux'",
+        "env sh -c 'printenv' --help",
+        "env -S \"sh -c 'printenv' --help\"",
+        r"env -S 'ps\_aux'",
+        'env -S ""',
+        'env -S "   "',
+        'env --split-string=""',
+        'env -S "-i"',
+        'env -S "FOO=1"',
+        "printenv",
+        "printenv SAMPLE_SECRET_VAR",
+        "export",
+        "export -p",
+        "export -p FOO",
+        "declare",
+        "declare -x",
+        "declare -p",
+        "declare +p FOO",
+        "declare -px",
+        "declare -p FOO",
+        "typeset",
+        "typeset -x",
+        "typeset +p FOO",
+        "set",
+        "set | head",
+        "bash -c 'printenv'",
+        "bash -c 'export -p'",
+        "echo $(printenv)",
+        # (3) HTTP ヘッダ・詳細トレース露出（M-3 含む）
+        "curl -v https://api.github.com",
+        "curl --verbose https://api.github.com",
+        "curl -i https://api.github.com",
+        "curl --include https://api.github.com",
+        "curl --show-headers https://example.com",
+        "curl -I https://example.com",
+        "curl --head https://example.com",
+        "curl -sSv https://example.com",
+        "curl -fsSLv https://example.com",
+        "curl -sSi https://api.github.com",
+        "curl -sSI https://example.com",
+        "curl -D - https://example.com",
+        "curl -Dheaders.txt https://example.com",
+        "curl --dump-header /tmp/h https://example.com",
+        "curl --dump-header=/tmp/h https://example.com",
+        "curl --trace /tmp/t https://example.com",
+        "curl --trace-ascii - https://example.com",
+        "curl --trace-time https://example.com",
+        "curl -sS -o /dev/null -w '%{header_json}' https://example.com",
+        "curl -sS -o /dev/null -w '%header{set-cookie}' https://example.com",
+        "curl -sS -o /dev/null --write-out='%{header_json}' https://example.com",
+        "curl -sS -o /dev/null -w @fmt.txt https://example.com",
+        'fmt=$(printf header); curl -sS -o /dev/null -w "$fmt" https://example.com',
+        "curl -sS -o /dev/null --cookie-jar - https://example.com",
+        "curl -sS -o /dev/null -c - https://example.com",
+        "curl -sS -o /dev/null --cookie-jar=/dev/stdout https://example.com",
+        "wget -d https://example.com",
+        "wget --debug https://example.com",
+        "wget -S https://example.com",
+        "wget --server-response https://example.com",
+        "wget --save-headers https://example.com",
+        "wget -qS https://example.com",
+    )
+
+    ALLOW_COMMANDS = (
+        # 安全なプロセス確認
+        "ps -o pid=,etime=,stat= -p 1234",
+        "ps -p 1234 -o pid=,stat=,etime=",
+        "ps -p 1234 -o pid,stat,comm",
+        "ps -p 1234 -o pid:8,comm:20",
+        "ps -o pid,ppid,stat,etime,rss,comm",
+        "ps -e -o pid,comm",
+        "ps -u alice -o pid,comm",
+        "ps -u0 -o pid=,etime=,stat=",
+        "ps -eu 0 -o pid,comm",
+        "ps --help",
+        "pgrep -f orca",
+        "pgrep -A -f orca",
+        "pgrep -x orca",
+        "pgrep -l orca",
+        "lsof -nP -iTCP:8080 -sTCP:LISTEN",
+        "lsof -i :3000",
+        "lsof -a -iTCP:8080 -p 1234",
+        # 安全な環境変数操作・代入（M-2 含む）
+        "env FOO=1 python3 app.py",
+        "env -S 'FOO=1 python3 app.py'",
+        "env -S 'printenv PATH'",
+        "env --help",
+        "env --version",
+        "env -u FOO --help",
+        "printenv --help",
+        "printenv --version",
+        "env -u ORCA_PANE_KEY orca bot list",
+        "env -i PATH=/usr/bin:/bin bash -c 'echo ok'",
+        "printenv PATH",
+        "printenv HOME USER",
+        "export FOO=bar",
+        "export FOO",
+        'export PATH="$HOME/bin:$PATH"',
+        "declare -x FOO",
+        "declare -x FOO=bar",
+        "declare -a arr=(1 2)",
+        "declare -r X=1",
+        "typeset -x FOO",
+        "typeset -x FOO=bar",
+        "FOO=bar echo ok",
+        "set -euo pipefail",
+        "set -e",
+        "set +e",
+        "set -x",
+        "set -- arg1 arg2",
+        # 安全な HTTP 呼び出し
+        "curl -sS -o /dev/null -w '%{http_code}' https://example.com",
+        "curl -sS -o /dev/null --write-out='%{http_code}' https://example.com",
+        "curl -sS -o /dev/null -c /tmp/cookies.txt https://example.com",
+        "curl -sS -o /dev/null -w '-%{time_total}' https://example.com",
+        "curl -sS --data-raw '-vv' https://example.com",
+        "curl -fsSL https://example.com -o /tmp/out",
+        'curl -s -H "Authorization: Bearer $DUMMY_VAL" https://api.github.com/user',
+        'curl -sS -d "-v" https://example.com/api',
+        "wget -qO- https://example.com",
+        # 非実行文脈・日常コマンド
+        'orca bot item comment 1 --text "ps aux と curl -v は禁止"',
+        "gh pr comment 123 --body \"curl -v ではなく -w '%{http_code}' を使う\"",
+        "cat <<'EOF' > a.md\nps aux\nenv\nEOF",
+        'rg "ps aux|printenv" docs/',
+        'rg -T md "/proc/.*/environ" docs/',
+        'grep "pattern" README.md',
+        "grep -E '/proc/self/envir*' README.md",
+        "cd /w/mine; cat environ",
+        "cat /w/proc/self/environ",
+        "cat < /tmp/input.txt",
+        "command -v ps",
+        "command -v env",
+        "command -V printenv",
+        "command -pv ps",
+        "command -p -v env",
+        'git commit -m "block ps aux and env"',
+        'echo "/proc/self/environ"',
+        'rg "/proc/.*/environ" docs/',
+    )
+
+    def test_secret_exposure_commands_are_denied(self):
+        for cmd in self.DENY_COMMANDS:
+            with self.subTest(cmd=cmd):
+                v = ug.decide(cmd, "/w/mine", {}, ug.DEFAULT_BLOCKED, REPOS)
+                self.assertEqual(v.kind, "deny", cmd)
+                self.assertTrue(v.reason.startswith("secret-guard:"), v.reason)
+                self.assertIn("安全な代替:", v.reason)
+
+    def test_safe_commands_are_allowed(self):
+        for cmd in self.ALLOW_COMMANDS:
+            with self.subTest(cmd=cmd):
+                v = ug.decide(cmd, "/w/mine", {}, ug.DEFAULT_BLOCKED, REPOS)
+                self.assertEqual(v.kind, "allow", f"{cmd} -> {v}")
+
+    def test_env_trailing_help_does_not_bypass_upstream_guard(self):
+        v = ug.decide(
+            "env sh -c 'git push https://github.com/nrslib/takt.git main' --help",
+            "/w/mine",
+            {},
+            ug.DEFAULT_BLOCKED,
+            REPOS,
+        )
+        self.assertEqual(v.kind, "deny")
+        self.assertTrue(v.reason.startswith("upstream-guard:"), v.reason)
+
+    def test_hook_main_respects_orca_agent_session_id(self):
+        import tempfile
+
+        payload = json.dumps(
+            {
+                "tool_name": "Bash",
+                "tool_input": {"command": "ps aux"},
+                "cwd": "/w/mine",
+            }
+        )
+        # S-26: ORCA_AGENT_SESSION_ID 未設定のオーナー対話セッションは非介入
+        self.assertEqual(ug.hook_main(payload, {}), (0, ""))
+
+        with tempfile.TemporaryDirectory() as state_dir:
+            code, out = ug.hook_main(
+                payload,
+                {
+                    "ORCA_AGENT_SESSION_ID": "sess-test",
+                    "UPSTREAM_GUARD_STATE": state_dir,
+                },
+            )
+            self.assertEqual(code, 2)
+            self.assertTrue(out.startswith("secret-guard:"), out)
+
+    def test_cli_check_secret_exposure(self):
+        import contextlib
+        import io
+
+        def run(*args: str) -> tuple[int, str]:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = ug.main(["upstream-guard", "check", *args])
+            return rc, buf.getvalue()
+
+        rc_deny, out_deny = run("--cwd", "/w/mine", "--", "ps aux")
+        self.assertEqual(rc_deny, 2)
+        self.assertTrue(out_deny.startswith("deny\n"))
+        self.assertIn("secret-guard:", out_deny)
+
+        rc_allow, out_allow = run(
+            "--cwd", "/w/mine", "--", "ps -p 1234 -o pid,stat,comm"
+        )
+        self.assertEqual(rc_allow, 0)
+        self.assertEqual(out_allow.strip(), "allow")
+
+
 if __name__ == "__main__":
     result = unittest.main(exit=False, verbosity=1).result
     print(f"判定の表: {len(CASES)} 件")
