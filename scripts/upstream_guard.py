@@ -1149,13 +1149,18 @@ def _decide_argv(
             if chdir is not None:
                 ctx = _with_cwd(ctx, chdir)
             if split is not None:
-                if _env_split_has_no_cmd(split, args):
-                    return _deny_secret("env による環境変数一覧の表示", _SECRET_ENV_ALT)
-                sub = _child(ctx)
-                sub.vars.update(cmd_env)
-                return _decide_script(
-                    split + " " + " ".join(shlex.quote(a.value) for a in args), sub
-                )
+                try:
+                    split_args = [Arg(w, True) for w in shlex.split(split)] + list(args)
+                except ValueError:
+                    sub = _child(ctx)
+                    sub.vars.update(cmd_env)
+                    return _decide_script(
+                        split + " " + " ".join(shlex.quote(a.value) for a in args), sub
+                    )
+                ctx = _env_without(ctx, split_args)
+                args, chdir2, _ = _strip_env(split_args, cmd_env)
+                if chdir2 is not None:
+                    ctx = _with_cwd(ctx, chdir2)
             if not args:
                 return _deny_secret("env による環境変数一覧の表示", _SECRET_ENV_ALT)
             continue
@@ -2664,15 +2669,6 @@ def _deny_secret(what: str, alternative: str) -> Verdict:
     )
 
 
-def _env_split_has_no_cmd(split: str, args: list[Arg]) -> bool:
-    try:
-        words = [Arg(w, True) for w in shlex.split(split)] + list(args)
-    except ValueError:
-        return False
-    rem, _, _ = _strip_env(words, {})
-    return not rem
-
-
 def _is_proc_secret_path(path: str, cwd: str | None = None) -> bool:
     if not path:
         return False
@@ -2934,12 +2930,38 @@ def _check_lsof(rest: list[Arg]) -> Verdict:
     return ALLOW
 
 
+_STDOUT_PATHS = frozenset(
+    {
+        "-",
+        "/dev/stdout",
+        "/dev/stderr",
+        "/dev/fd/1",
+        "/dev/fd/2",
+        "/proc/self/fd/1",
+        "/proc/self/fd/2",
+    }
+)
+
+
 def _curl_write_out_exposes_headers(arg: Arg | None) -> bool:
     if arg is None:
         return False
     if not arg.resolved or arg.value.startswith("@"):
         return True
     return bool(_CURL_WRITE_OUT_SECRET.search(arg.value))
+
+
+def _curl_cookie_jar_exposes_stdout(arg: Arg | None) -> bool:
+    if arg is None:
+        return False
+    if not arg.resolved:
+        return True
+    norm = (
+        arg.value
+        if arg.value == "-"
+        else re.sub(r"/+", "/", posixpath.normpath(arg.value))
+    )
+    return norm in _STDOUT_PATHS
 
 
 def _check_curl_secret(rest: list[Arg]) -> Verdict:
@@ -2954,15 +2976,20 @@ def _check_curl_secret(rest: list[Arg]) -> Verdict:
                 return _deny_secret(
                     "curl による HTTP ヘッダ・詳細トレースの表示", _SECRET_HTTP_ALT
                 )
-            if key == "--write-out":
+            if key in ("--write-out", "--cookie-jar"):
                 val_arg = (
                     Arg(val, rest[i].resolved)
                     if eq
                     else (rest[i + 1] if i + 1 < len(rest) else None)
                 )
-                if _curl_write_out_exposes_headers(val_arg):
+                if key == "--write-out" and _curl_write_out_exposes_headers(val_arg):
                     return _deny_secret(
                         "curl --write-out による HTTP ヘッダの表示", _SECRET_HTTP_ALT
+                    )
+                if key == "--cookie-jar" and _curl_cookie_jar_exposes_stdout(val_arg):
+                    return _deny_secret(
+                        "curl --cookie-jar による Cookie の標準出力表示",
+                        _SECRET_HTTP_ALT,
                     )
             if key in _CURL_WITH_VALUE and not eq:
                 i += 2
@@ -2976,16 +3003,20 @@ def _check_curl_secret(rest: list[Arg]) -> Verdict:
                     return _deny_secret(
                         "curl による HTTP ヘッダ・詳細トレースの表示", _SECRET_HTTP_ALT
                     )
-                if ch == "w":
+                if ch in ("w", "c"):
                     rem = v[1 + j + 1 :]
                     val_arg = (
                         Arg(rem, rest[i].resolved)
                         if rem
                         else (rest[i + 1] if i + 1 < len(rest) else None)
                     )
-                    if _curl_write_out_exposes_headers(val_arg):
+                    if ch == "w" and _curl_write_out_exposes_headers(val_arg):
                         return _deny_secret(
                             "curl -w による HTTP ヘッダの表示", _SECRET_HTTP_ALT
+                        )
+                    if ch == "c" and _curl_cookie_jar_exposes_stdout(val_arg):
+                        return _deny_secret(
+                            "curl -c による Cookie の標準出力表示", _SECRET_HTTP_ALT
                         )
                     i += 1 if rem else 2
                     consumed = True
