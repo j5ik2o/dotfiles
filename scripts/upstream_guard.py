@@ -2360,9 +2360,7 @@ def _decide_http_url(
     return _check_rest_write(path, method, ctx, {}, name, pr_close=pr_close)
 
 
-def _decide_http(
-    name: str, args: list[Arg], ctx: Ctx, stdin: Stdin | None
-) -> Verdict:
+def _decide_http(name: str, args: list[Arg], ctx: Ctx, stdin: Stdin | None) -> Verdict:
     args = _split_short_flags(args)
     nexts = [i for i, a in enumerate(args) if a.value in ("--next", "-:")]
     if nexts:  # curl --next は転送ごとにメソッドと本文を分ける

@@ -185,7 +185,12 @@ CASES: list[tuple[str, str, str | None, dict[str, str]]] = [
     (D, "export GH_REPO=nrslib/takt; gh pr merge 12", "/w/mine", {}),
     (D, "cd /w/clone && gh pr merge 12 -m", "/w/mine", {}),
     (D, "gh pr merge 12 -t 'subject' -b 'body' -R nrslib/takt", "/w/mine", {}),
-    (D, 'gh pr merge --comment "x" https://github.com/nrslib/takt/pull/1', "/w/mine", {}),
+    (
+        D,
+        'gh pr merge --comment "x" https://github.com/nrslib/takt/pull/1',
+        "/w/mine",
+        {},
+    ),
     (D, 'gh pr merge -c "x" https://github.com/nrslib/takt/pull/1', "/w/mine", {}),
     (D, "gh pr merge --auto --squash 2101 -R nrslib/takt", "/w/mine", {}),
     (D, "gh pr merge --auto https://github.com/nrslib/takt/pull/2101", "/w/mine", {}),
@@ -198,19 +203,44 @@ CASES: list[tuple[str, str, str | None, dict[str, str]]] = [
     (D, "GH_REPO=nrslib/takt gh pr ready 2101", "/w/mine", {}),
     (D, "gh pr ready 2101", "/w/clone", {}),
     (D, "gh pr close 2101 -R nrslib/takt", "/w/mine", {}),
-    (D, 'gh pr close -c "closing" https://github.com/nrslib/takt/pull/2101', "/w/mine", {}),
+    (
+        D,
+        'gh pr close -c "closing" https://github.com/nrslib/takt/pull/2101',
+        "/w/mine",
+        {},
+    ),
     (D, 'gh pr close --comment "msg" -d 2101 -Rnrslib/takt', "/w/mine", {}),
     (D, "gh pr close -dR nrslib/takt 2101", "/w/mine", {}),
-    (D, 'gh pr close -dc "closing" https://github.com/nrslib/takt/pull/2101', "/w/mine", {}),
+    (
+        D,
+        'gh pr close -dc "closing" https://github.com/nrslib/takt/pull/2101',
+        "/w/mine",
+        {},
+    ),
     (D, "gh pr close 2101", "/w/clone", {}),
     (D, "git -C /w/clone push origin HEAD", "/w/mine", {}),
     (D, 'gh pr create -R nrslib/takt --title "t" --body "b"', "/w/mine", {}),
     (D, "gh pr create -fR nrslib/takt", "/w/mine", {}),
     (D, "gh pr create -fRnrslib/takt", "/w/mine", {}),
     (D, "gh pr create -fd=false -R nrslib/takt", "/w/mine", {}),
-    (D, 'gh pr create --draft=false -R nrslib/takt --title "t" --body "b"', "/w/mine", {}),
-    (D, 'gh pr create -R nrslib/takt --draft=true -d=false --title "t" --body "b"', "/w/mine", {}),
-    (D, 'gh pr create -R nrslib/takt -d --draft=false --title "t" --body "b"', "/w/mine", {}),
+    (
+        D,
+        'gh pr create --draft=false -R nrslib/takt --title "t" --body "b"',
+        "/w/mine",
+        {},
+    ),
+    (
+        D,
+        'gh pr create -R nrslib/takt --draft=true -d=false --title "t" --body "b"',
+        "/w/mine",
+        {},
+    ),
+    (
+        D,
+        'gh pr create -R nrslib/takt -d --draft=false --title "t" --body "b"',
+        "/w/mine",
+        {},
+    ),
     (D, 'gh pr create --title "t" --body "b"', "/w/clone", {}),
     (D, 'GH_REPO=nrslib/takt gh pr create --title "t" --body "b"', "/w/mine", {}),
     (A, "gh pr merge 12", "/w/takt", {}),  # set-default が origin（j5ik2o/takt）
@@ -227,8 +257,18 @@ CASES: list[tuple[str, str, str | None, dict[str, str]]] = [
     (A, "gh pr create -f -d -R nrslib/takt", "/w/mine", {}),
     (A, "gh pr create -fd -R nrslib/takt", "/w/mine", {}),
     (A, 'gh pr create -R nrslib/takt -d=true --title "t" --body "b"', "/w/mine", {}),
-    (A, 'gh pr create -R nrslib/takt --draft=false -d=true --title "t" --body "b"', "/w/mine", {}),
-    (A, 'gh pr create -R nrslib/takt --draft=false -d --title "t" --body "b"', "/w/mine", {}),
+    (
+        A,
+        'gh pr create -R nrslib/takt --draft=false -d=true --title "t" --body "b"',
+        "/w/mine",
+        {},
+    ),
+    (
+        A,
+        'gh pr create -R nrslib/takt --draft=false -d --title "t" --body "b"',
+        "/w/mine",
+        {},
+    ),
     (A, 'gh pr create -R j5ik2o/takt --title "t" --body "b"', "/w/mine", {}),
     (A, 'gh pr create --title "t" --body "b"', "/w/takt", {}),
     (A, "gh pr comment 12 -R nrslib/takt --body 'thanks'", "/w/mine", {}),
@@ -257,8 +297,18 @@ CASES: list[tuple[str, str, str | None, dict[str, str]]] = [
     (D, "gh api -X PUT repos/nrslib/takt/pulls/12/merge", "/w/mine", {}),
     (D, "gh api -X PATCH repos/nrslib/takt/pulls/2101 -f state=closed", "/w/mine", {}),
     (D, "gh api -X PATCH repos/nrslib/takt/pulls/2101 -F state=closed", "/w/mine", {}),
-    (D, "gh api -X PATCH repos/nrslib/takt/pulls/2101 --field state=closed", "/w/mine", {}),
-    (D, "gh api -X PATCH repos/nrslib/takt/pulls/2101 --raw-field state=closed", "/w/mine", {}),
+    (
+        D,
+        "gh api -X PATCH repos/nrslib/takt/pulls/2101 --field state=closed",
+        "/w/mine",
+        {},
+    ),
+    (
+        D,
+        "gh api -X PATCH repos/nrslib/takt/pulls/2101 --raw-field state=closed",
+        "/w/mine",
+        {},
+    ),
     (D, "gh api -X PATCH repos/nrslib/takt/pulls/2101 -fstate=closed", "/w/mine", {}),
     (
         D,
@@ -268,7 +318,7 @@ CASES: list[tuple[str, str, str | None, dict[str, str]]] = [
     ),
     (
         D,
-        'printf \'%s\' \'{"state":"closed"}\' | gh api -X PATCH repos/nrslib/takt/pulls/1 --input -',
+        "printf '%s' '{\"state\":\"closed\"}' | gh api -X PATCH repos/nrslib/takt/pulls/1 --input -",
         "/w/mine",
         {},
     ),
@@ -337,7 +387,7 @@ CASES: list[tuple[str, str, str | None, dict[str, str]]] = [
     (A, "gh api -X PATCH repos/j5ik2o/takt/pulls/2101 -f state=closed", "/w/mine", {}),
     (
         A,
-        'printf \'%s\' \'{"state":"closed"}\' | gh api -X PATCH repos/j5ik2o/takt/pulls/1 --input -',
+        "printf '%s' '{\"state\":\"closed\"}' | gh api -X PATCH repos/j5ik2o/takt/pulls/1 --input -",
         "/w/mine",
         {},
     ),
@@ -1524,7 +1574,9 @@ class NoRawValuesInOutput(unittest.TestCase):
                         break
                 where = ug.Where(cwd, "payload") if cwd else ug.NOWHERE
                 ug._log_verdict(v, variant, where, log_env)
-                if cwd is None:  # 推定の場所で決まった理由（推定の一文と、許可の理由）も確かめる
+                if (
+                    cwd is None
+                ):  # 推定の場所で決まった理由（推定の一文と、許可の理由）も確かめる
                     hinted = ug.Where(None, "estimated", ("/w/takt", "/w/mine"))
                     v = ug.decide_located(
                         variant, hinted, env, ("nrslib",), Repos(REPOS)
@@ -1752,7 +1804,9 @@ class Hook(unittest.TestCase):
                 'query{repository(owner:"j5ik2o",name:"dotfiles"){pullRequest(number:229){reviewThreads(first:80){nodes{id isResolved}}}}}'
             )
         env = {"HOME": d, "PATH": os.environ.get("PATH", "")}
-        verdict = ug.check("gh api graphql -F query=@merge.graphql", ug.Where(d, "payload"), env)
+        verdict = ug.check(
+            "gh api graphql -F query=@merge.graphql", ug.Where(d, "payload"), env
+        )
         self.assertEqual(verdict.kind, "deny")
         # レビューの返信、スレッドの解決と読み取りは、ファイル・変数・直接の 3 通りとも通す
         daily = [
@@ -1765,7 +1819,9 @@ class Hook(unittest.TestCase):
             "for id in 1 2; do gh api -X POST repos/j5ik2o/dotfiles/pulls/229/comments/$id/replies -F body=@r.md; done",
         ]
         for command in daily:
-            self.assertEqual(ug.check(command, ug.Where(d, "payload"), env).kind, "allow", command)
+            self.assertEqual(
+                ug.check(command, ug.Where(d, "payload"), env).kind, "allow", command
+            )
 
     def test_no_secret_reaches_the_log_or_the_model(self):
         # Authorization・Cookie・トークンに見える値と、URL の //…@ を、記録とモデルへの理由の両方で伏せる
@@ -2114,7 +2170,9 @@ class RealGitConfig(unittest.TestCase):
             "GIT_CONFIG_NOSYSTEM": "1",
             **(extra or {}),
         }
-        return ug.check(command, ug.Where(cwd, "payload"), env).kind  # C-8: warn を allow に丸めない
+        return ug.check(
+            command, ug.Where(cwd, "payload"), env
+        ).kind  # C-8: warn を allow に丸めない
 
     def test_push_targets_come_from_the_real_config(self):
         mine = self.repo(("remote", "add", "origin", "https://github.com/j5ik2o/takt"))
@@ -2193,7 +2251,9 @@ class RealGitConfig(unittest.TestCase):
                 "git push -u origin j5ik2o/takt-finish-hook",
                 "git push origin HEAD:refs/heads/j5ik2o/takt-finish-hook",
             ):
-                self.assertEqual(self.verdict(cmd, cwd, benign_env), "allow", (cwd, cmd))
+                self.assertEqual(
+                    self.verdict(cmd, cwd, benign_env), "allow", (cwd, cmd)
+                )
             # 同じリポジトリで git push upstream → deny
             self.assertEqual(
                 self.verdict("git push upstream main", cwd, benign_env), "deny", cwd
@@ -2289,7 +2349,9 @@ class RealGitConfig(unittest.TestCase):
                 '[remote "origin"]\n\tpushurl =\n\tpushurl = https://github.com/j5ik2o/takt\n'
             )
         self.assertEqual(
-            self.verdict("git push origin", repo_reset, {"GIT_CONFIG_GLOBAL": global_cfg}),
+            self.verdict(
+                "git push origin", repo_reset, {"GIT_CONFIG_GLOBAL": global_cfg}
+            ),
             "deny",
         )
 
@@ -2371,7 +2433,9 @@ class RealGitConfig(unittest.TestCase):
         self.assertEqual(v.kind, "deny")  # fetch の URL に禁止の宛先の語がある
         self.assertIn("-R owner/repo", v.reason)
         # 実ファイルの .git/config が壊れていれば読めない扱い（None）に倒れる
-        broken = self.repo(("remote", "add", "origin", "https://github.com/j5ik2o/takt"))
+        broken = self.repo(
+            ("remote", "add", "origin", "https://github.com/j5ik2o/takt")
+        )
         with open(os.path.join(broken, ".git", "config"), "w", encoding="utf-8") as f:
             f.write('[remote "origin"\nurl = https://github.com/j5ik2o/takt\n')
         self.assertIsNone(ug.read_repo_info(broken))
@@ -3364,7 +3428,9 @@ class PrLifecycleAndRestCloseTests(unittest.TestCase):
             ],
             "repo",
         )
-        self.assertEqual([a.value for a in repo_parsed.positional], ["repo", "create", "my-repo"])
+        self.assertEqual(
+            [a.value for a in repo_parsed.positional], ["repo", "create", "my-repo"]
+        )
         self.assertEqual([a.value for a in repo_parsed.flags["-c"]], [""])
 
         pr_parsed = ug._parse_gh(
