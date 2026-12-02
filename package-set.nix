@@ -25,6 +25,16 @@ let
   overlay =
     final: prev:
     {
+      # nixpkgs の hadolint 2.15.1 は GHC 9.12 が同梱する time 1.14 と
+      # Cabal-syntax 3.14 に未追従で、依存の language-docker と spdx が configure で落ちる。
+      # 上流の修正 (NixOS/nixpkgs#596044) が nixpkgs-unstable に入ったらこのブロックを消す。
+      haskellPackages = prev.haskellPackages.extend (
+        _final: super: {
+          language-docker = prev.haskell.lib.doJailbreak super.language-docker;
+          spdx = prev.haskell.lib.doJailbreak super.spdx;
+        }
+      );
+
       gwq = final.callPackage ./packages/gwq.nix { };
       claude-code-acp = final.callPackage ./packages/claude-code-acp.nix { };
       dsh-tui = final.callPackage ./packages/dsh-tui.nix { };
