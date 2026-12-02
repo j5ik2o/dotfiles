@@ -7,7 +7,6 @@
 let
   allowedUnfreePackages = [
     "1password-cli"
-    "antigravity-cli"
     "claude-code"
     "coderabbit"
     "copilot-language-server"
@@ -21,7 +20,7 @@ let
 
   allowUnfreePredicate = pkg: builtins.elem (lib.getName pkg) allowedUnfreePackages;
 
-  # claude-code, codex は mise で管理
+  # claude-code, codex, antigravity-cli は mise で管理
   overlay =
     final: prev:
     {

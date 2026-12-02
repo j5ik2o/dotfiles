@@ -98,7 +98,7 @@
     graphviz # PlantUML の dot レンダラー
 
     # AI ツール
-    # claude-code, codex は mise で管理
+    # claude-code, codex, antigravity-cli (agy) は mise で管理
     claude-code-acp
     dsh-tui # 互換版 dsh を同梱し、既存 CLI と別ホームで起動
     claude-code-proxy
@@ -107,7 +107,6 @@
     coderabbit # AI コードレビュー CLI
     # codex-acp # nixpkgs 側でビルド失敗中 (codex-core の include_str! 相対パスが壊れている)
     opencode
-    antigravity-cli # Google Antigravity CLI (gemini-cli の後継)
     herdr # ターミナル内のエージェントマルチプレクサ
     llama-cpp # ローカル LLM 推論 (llama-cli / llama-server, Apple Silicon では Metal 有効)
 
