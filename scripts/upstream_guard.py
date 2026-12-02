@@ -1138,6 +1138,8 @@ def _decide_argv(
             if chdir is not None:
                 ctx = _with_cwd(ctx, chdir)
             if split is not None:
+                if _env_split_has_no_cmd(split, args):
+                    return _deny_secret("env による環境変数一覧の表示", _SECRET_ENV_ALT)
                 sub = _child(ctx)
                 sub.vars.update(cmd_env)
                 return _decide_script(
@@ -1302,6 +1304,10 @@ def _strip_env(
         if v in ("-S", "--split-string") and i + 1 < len(args):
             split = args[i + 1].value
             i += 2
+            continue
+        if v.startswith("--split-string="):
+            split = v.split("=", 1)[1]
+            i += 1
             continue
         if v.startswith("-S") and len(v) > 2:
             split = v[2:]
@@ -2424,7 +2430,9 @@ _SECRET_LSOF_ALT = "lsof -nP -iTCP:<PORT> -sTCP:LISTEN（対象ポートに限�
 _SAFE_ENV_VARS = frozenset(
     {"PATH", "HOME", "USER", "SHELL", "PWD", "LANG", "LC_ALL", "TERM", "TMPDIR"}
 )
-_PROC_SECRET_PATH = re.compile(r"(?:^|[=/])proc/[^/\s]+/(?:environ|cmdline)$")
+_PROC_SECRET_PATH = re.compile(
+    r"(?:^|/)proc/[^/\s]+(?:/task/[^/\s]+)?/(?:environ|cmdline)$"
+)
 _FILE_READ_TOOLS = frozenset(
     {
         "cat",
@@ -2454,6 +2462,45 @@ _FILE_READ_TOOLS = frozenset(
         "tee",
     }
 )
+_SEARCH_TOOLS = frozenset({"grep", "egrep", "fgrep", "rg"})
+_SEARCH_WITH_VALUE = frozenset(
+    {
+        "-e",
+        "--regexp",
+        "-f",
+        "--file",
+        "-m",
+        "--max-count",
+        "-A",
+        "--after-context",
+        "-B",
+        "--before-context",
+        "-C",
+        "--context",
+        "-d",
+        "--directories",
+        "-D",
+        "--devices",
+        "--include",
+        "--exclude",
+        "--exclude-from",
+        "--exclude-dir",
+        "--label",
+        "--binary-files",
+        "-g",
+        "--glob",
+        "--iglob",
+        "-t",
+        "--type",
+        "-T",
+        "--type-not",
+        "-j",
+        "--threads",
+        "--max-depth",
+        "--encoding",
+    }
+)
+_SEARCH_SHORT_VALUE_LETTERS = frozenset("efmABCdDgtTj")
 
 _PS_WITH_VALUE = frozenset(
     {
@@ -2488,6 +2535,7 @@ _PS_WITH_VALUE = frozenset(
 )
 _PS_SHORT_VALUE_LETTERS = frozenset("pUgGtsCnqoO")
 _PS_DANGEROUS_COLS = frozenset({"args", "command", "cmd", "cmdline"})
+_PS_AIX_DANGEROUS = re.compile(r"(?:^|[^%])(?:%%)*%a")
 
 _PGREP_WITH_VALUE = frozenset(
     {
@@ -2501,7 +2549,6 @@ _PGREP_WITH_VALUE = frozenset(
         "-u",
         "-U",
         "-O",
-        "-A",
         "--delimiter",
         "--pidfile",
         "--pgroup",
@@ -2514,7 +2561,7 @@ _PGREP_WITH_VALUE = frozenset(
         "--older",
     }
 )
-_PGREP_SHORT_VALUE_LETTERS = frozenset("dFgGPstuUOA")
+_PGREP_SHORT_VALUE_LETTERS = frozenset("dFgGPstuUO")
 
 _CURL_SECRET_FLAGS = frozenset(
     {
@@ -2522,6 +2569,7 @@ _CURL_SECRET_FLAGS = frozenset(
         "--verbose",
         "-i",
         "--include",
+        "--show-headers",
         "-I",
         "--head",
         "-D",
@@ -2578,8 +2626,21 @@ def _deny_secret(what: str, alternative: str) -> Verdict:
     )
 
 
+def _env_split_has_no_cmd(split: str, args: list[Arg]) -> bool:
+    try:
+        words = [Arg(w, True) for w in shlex.split(split)] + list(args)
+    except ValueError:
+        return False
+    rem, _, _ = _strip_env(words, {})
+    return not rem
+
+
 def _is_proc_secret_path(path: str) -> bool:
-    return bool(_PROC_SECRET_PATH.search(path))
+    if not path:
+        return False
+    candidate = path.removeprefix("if=")
+    norm = re.sub(r"/+", "/", posixpath.normpath(candidate))
+    return bool(_PROC_SECRET_PATH.search(norm))
 
 
 def _check_shell_var_dump(name: str, rest: list[Arg]) -> Verdict:
@@ -2596,7 +2657,7 @@ def _check_shell_var_dump(name: str, rest: list[Arg]) -> Verdict:
             (v.startswith("-") and len(v) > 1)
             or (name in ("declare", "typeset") and v.startswith("+") and len(v) > 1)
         ):
-            if v.startswith("-") and not v.startswith("--") and "p" in v[1:]:
+            if not v.startswith("--") and "p" in v[1:]:
                 has_print = True
             continue
         positional.append(a)
@@ -2622,13 +2683,13 @@ def _check_printenv(rest: list[Arg]) -> Verdict:
 
 
 def _ps_consume_format_opt(
-    ch: str, rem: str, rest: list[Arg], i: int, format_specs: list[str]
+    rem: str, rest: list[Arg], i: int, format_specs: list[Arg]
 ) -> int:
     if rem:
-        format_specs.append(rem)
+        format_specs.append(Arg(rem, rest[i].resolved))
         return i + 1
     if i + 1 < len(rest):
-        format_specs.append(rest[i + 1].value)
+        format_specs.append(rest[i + 1])
         return i + 2
     return i + 1
 
@@ -2639,7 +2700,7 @@ def _ps_parse_cluster(
     i: int,
     *,
     is_posix: bool,
-    format_specs: list[str],
+    format_specs: list[Arg],
     flags: set[str],
 ) -> int:
     val_letters = _PS_SHORT_VALUE_LETTERS if is_posix else frozenset("ptUG")
@@ -2647,7 +2708,7 @@ def _ps_parse_cluster(
         if ch in ("o", "O"):
             if ch == "O":
                 flags.add("O")
-            return _ps_consume_format_opt(ch, cluster[j + 1 :], rest, i, format_specs)
+            return _ps_consume_format_opt(cluster[j + 1 :], rest, i, format_specs)
         if ch in val_letters:
             return i + (1 if cluster[j + 1 :] else 2)
         if is_posix and ch in ("e", "A"):
@@ -2663,8 +2724,23 @@ def _ps_parse_cluster(
     return i + 1
 
 
+def _ps_has_dangerous_format(format_specs: list[Arg]) -> bool:
+    for spec in format_specs:
+        if not spec.resolved:
+            return True
+        if _PS_AIX_DANGEROUS.search(spec.value):
+            return True
+        for part in re.split(r"[,\s]+", spec.value.strip()):
+            if not part:
+                continue
+            col = part.split("=", 1)[0].split(":", 1)[0].strip().lower()
+            if col in _PS_DANGEROUS_COLS:
+                return True
+    return False
+
+
 def _check_ps(rest: list[Arg]) -> Verdict:
-    format_specs: list[str] = []
+    format_specs: list[Arg] = []
     flags: set[str] = set()
     i = 0
     while i < len(rest):
@@ -2674,10 +2750,10 @@ def _check_ps(rest: list[Arg]) -> Verdict:
         if v.startswith("--"):
             key, eq, val = v.partition("=")
             if key == "--format":
-                i = _ps_consume_format_opt(
-                    "o", val if eq else "", rest, i, format_specs
-                )
+                i = _ps_consume_format_opt(val if eq else "", rest, i, format_specs)
             elif key in _PS_WITH_VALUE:
+                if key in ("--width", "--cols", "--columns"):
+                    flags.add("wide")
                 i += 1 if eq else 2
             else:
                 if key == "--full":
@@ -2702,18 +2778,12 @@ def _check_ps(rest: list[Arg]) -> Verdict:
         else:
             i += 1
 
-    cols = [
-        part.split("=", 1)[0].strip().lower()
-        for spec in format_specs
-        for part in re.split(r"[,\s]+", spec.strip())
-        if part
-    ]
     if flags & {"env", "wide", "full", "O", "bsd_all_user"}:
         return _deny_secret("ps によるプロセス引数・環境変数の表示", _SECRET_PS_ALT)
-    if any(c in _PS_DANGEROUS_COLS for c in cols):
+    if not format_specs:
+        return _deny_secret("ps による既定列（引数含む）の表示", _SECRET_PS_ALT)
+    if _ps_has_dangerous_format(format_specs):
         return _deny_secret("ps によるプロセス引数列の表示", _SECRET_PS_ALT)
-    if "posix_all" in flags and not format_specs:
-        return _deny_secret("ps による全プロセス一覧の表示", _SECRET_PS_ALT)
     return ALLOW
 
 
@@ -2761,41 +2831,99 @@ def _check_pgrep(rest: list[Arg]) -> Verdict:
     return ALLOW
 
 
+_LSOF_SAFE_NO_VAL = frozenset("nPtwblh?vR")
+_LSOF_SAFE_WITH_VAL = frozenset("sF")
+_LSOF_SELECTOR_WITH_VAL = frozenset("pucgdD")
+
+
 def _check_lsof(rest: list[Arg]) -> Verdict:
-    """lsof は対象ポートに限定した -i 照会のみ許可し、無制限のオープンファイル一覧を遮断する。"""
+    """lsof は対象ポートに限定した -i 照会のみ許可し、OR 合成による無制限一覧を遮断する。"""
     has_port_filter = False
+    has_other_selector = False
+    has_and = False
     i = 0
     while i < len(rest):
         v = rest[i].value
         if v == "--":
+            if i + 1 < len(rest):
+                has_other_selector = True
             break
-        if v == "-i" and i + 1 < len(rest):
-            if ":" in rest[i + 1].value:
+        if v == "-i":
+            if i + 1 < len(rest) and ":" in rest[i + 1].value:
                 has_port_filter = True
-            i += 2
+                i += 2
+            else:
+                has_other_selector = True
+                i += 1
             continue
-        if v.startswith("-i") and len(v) > 2 and ":" in v[2:]:
-            has_port_filter = True
+        if v.startswith("-i") and len(v) > 2:
+            if ":" in v[2:]:
+                has_port_filter = True
+            else:
+                has_other_selector = True
+            i += 1
+            continue
+        if v.startswith("-") and len(v) > 1 and not v.startswith("--"):
+            consumed = False
+            for j, ch in enumerate(v[1:]):
+                if ch == "a":
+                    has_and = True
+                elif ch in _LSOF_SAFE_NO_VAL:
+                    continue
+                elif ch in _LSOF_SAFE_WITH_VAL:
+                    i += 1 if v[1 + j + 1 :] else 2
+                    consumed = True
+                    break
+                else:
+                    has_other_selector = True
+                    if ch in _LSOF_SELECTOR_WITH_VAL:
+                        i += 1 if v[1 + j + 1 :] else 2
+                        consumed = True
+                        break
+            if not consumed:
+                i += 1
+            continue
+        if v.startswith("+") and len(v) > 1:
+            has_other_selector = True
+            i += 2 if v in ("+d", "+D") and i + 1 < len(rest) else 1
+            continue
+        has_other_selector = True
         i += 1
-    if not has_port_filter:
+    if not has_port_filter or (has_other_selector and not has_and):
         return _deny_secret("lsof によるオープンファイル一覧の表示", _SECRET_LSOF_ALT)
     return ALLOW
 
 
 def _check_curl_secret(rest: list[Arg]) -> Verdict:
-    args = _split_short_flags(rest)
     i = 0
-    while i < len(args):
-        v = args[i].value
+    while i < len(rest):
+        v = rest[i].value
         if v == "--":
             break
-        key, eq, _ = v.partition("=") if v.startswith("--") else (v, "", "")
-        if key in _CURL_SECRET_FLAGS:
-            return _deny_secret(
-                "curl による HTTP ヘッダ・詳細トレースの表示", _SECRET_HTTP_ALT
-            )
-        if key in _CURL_WITH_VALUE and not eq:
-            i += 2
+        if v.startswith("--"):
+            key, eq, _ = v.partition("=")
+            if key in _CURL_SECRET_FLAGS:
+                return _deny_secret(
+                    "curl による HTTP ヘッダ・詳細トレースの表示", _SECRET_HTTP_ALT
+                )
+            if key in _CURL_WITH_VALUE and not eq:
+                i += 2
+                continue
+            i += 1
+            continue
+        if v.startswith("-") and len(v) > 1:
+            consumed = False
+            for j, ch in enumerate(v[1:]):
+                if f"-{ch}" in _CURL_SECRET_FLAGS:
+                    return _deny_secret(
+                        "curl による HTTP ヘッダ・詳細トレースの表示", _SECRET_HTTP_ALT
+                    )
+                if ch in _CURL_SHORT_WITH_VALUE:
+                    i += 1 if v[1 + j + 1 :] else 2
+                    consumed = True
+                    break
+            if not consumed:
+                i += 1
             continue
         i += 1
     return ALLOW
@@ -2853,11 +2981,74 @@ _SECRET_EXPOSURE_HANDLERS: dict[str, Callable[[list[Arg]], Verdict]] = {
 }
 
 
+def _check_search_proc_secret(rest: list[Arg]) -> Verdict:
+    """grep / rg のファイル引数・-f 引数での /proc/*/environ・cmdline 読み取りを遮断する。"""
+    has_explicit_pattern = False
+    positionals: list[Arg] = []
+    i = 0
+    end_opts = False
+    while i < len(rest):
+        v = rest[i].value
+        if not end_opts and v == "--":
+            end_opts = True
+            i += 1
+            continue
+        if not end_opts and v.startswith("--"):
+            key, eq, val = v.partition("=")
+            if key in ("--regexp", "--file"):
+                has_explicit_pattern = True
+                target = val if eq else (rest[i + 1].value if i + 1 < len(rest) else "")
+                if key == "--file" and _is_proc_secret_path(target):
+                    return _deny_secret(
+                        "/proc 経由のプロセス環境変数・引数の読み取り", _SECRET_PS_ALT
+                    )
+            if key in _SEARCH_WITH_VALUE and not eq:
+                i += 2
+                continue
+            i += 1
+            continue
+        if not end_opts and v.startswith("-") and len(v) > 1:
+            consumed = False
+            for j, ch in enumerate(v[1:]):
+                if ch in ("e", "f"):
+                    has_explicit_pattern = True
+                    rem = v[1 + j + 1 :]
+                    target = (
+                        rem if rem else (rest[i + 1].value if i + 1 < len(rest) else "")
+                    )
+                    if ch == "f" and _is_proc_secret_path(target):
+                        return _deny_secret(
+                            "/proc 経由のプロセス環境変数・引数の読み取り",
+                            _SECRET_PS_ALT,
+                        )
+                    i += 1 if rem else 2
+                    consumed = True
+                    break
+                if ch in _SEARCH_SHORT_VALUE_LETTERS:
+                    i += 1 if v[1 + j + 1 :] else 2
+                    consumed = True
+                    break
+            if not consumed:
+                i += 1
+            continue
+        positionals.append(rest[i])
+        i += 1
+    file_args = positionals if has_explicit_pattern else positionals[1:]
+    for a in file_args:
+        if _is_proc_secret_path(a.value):
+            return _deny_secret(
+                "/proc 経由のプロセス環境変数・引数の読み取り", _SECRET_PS_ALT
+            )
+    return ALLOW
+
+
 def _decide_secret_exposure(name: str, rest: list[Arg]) -> Verdict:
     """プロセス引数・環境変数・HTTP 認証ヘッダを露出させるコマンドを遮断する。"""
     handler = _SECRET_EXPOSURE_HANDLERS.get(name)
     if handler is not None:
         return handler(rest)
+    if name in _SEARCH_TOOLS:
+        return _check_search_proc_secret(rest)
     if name in _FILE_READ_TOOLS:
         for a in rest:
             if _is_proc_secret_path(a.value):
