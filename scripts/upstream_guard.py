@@ -889,7 +889,7 @@ def _decide_cmd(cmd: Cmd, ctx: Ctx) -> Verdict:
             target_arg, v = _expand(r.target, ctx)
             if not v.allowed:
                 return v
-            if r.op in ("<", "<>") and _is_proc_secret_path(target_arg.value):
+            if r.op in ("<", "<>") and _is_proc_secret_path(target_arg.value, ctx.cwd):
                 return _deny_secret(
                     "/proc 経由のプロセス環境変数・引数の読み取り",
                     _SECRET_PS_ALT,
@@ -1174,7 +1174,7 @@ def _decide_tool(
 ) -> Verdict:
     """包みを剥がしたあとの、実際に動くコマンドを判定する。"""
     rest = args[1:]
-    secret_verdict = _decide_secret_exposure(name, rest)
+    secret_verdict = _decide_secret_exposure(name, rest, ctx.cwd)
     if not secret_verdict.allowed:
         return secret_verdict
     if name == "parallel":  # 引数をコマンドとして実行する
@@ -2462,8 +2462,9 @@ _FILE_READ_TOOLS = frozenset(
         "tee",
     }
 )
-_SEARCH_TOOLS = frozenset({"grep", "egrep", "fgrep", "rg"})
-_SEARCH_WITH_VALUE = frozenset(
+_GREP_TOOLS = frozenset({"grep", "egrep", "fgrep"})
+_SEARCH_TOOLS = _GREP_TOOLS | frozenset({"rg"})
+_GREP_WITH_VALUE = frozenset(
     {
         "-e",
         "--regexp",
@@ -2487,6 +2488,23 @@ _SEARCH_WITH_VALUE = frozenset(
         "--exclude-dir",
         "--label",
         "--binary-files",
+    }
+)
+_GREP_SHORT_VALUE_LETTERS = frozenset("efmABCdD")
+_RG_WITH_VALUE = frozenset(
+    {
+        "-e",
+        "--regexp",
+        "-f",
+        "--file",
+        "-m",
+        "--max-count",
+        "-A",
+        "--after-context",
+        "-B",
+        "--before-context",
+        "-C",
+        "--context",
         "-g",
         "--glob",
         "--iglob",
@@ -2496,11 +2514,17 @@ _SEARCH_WITH_VALUE = frozenset(
         "--type-not",
         "-j",
         "--threads",
+        "-d",
         "--max-depth",
+        "-E",
         "--encoding",
+        "-M",
+        "--max-columns",
+        "-r",
+        "--replace",
     }
 )
-_SEARCH_SHORT_VALUE_LETTERS = frozenset("efmABCdDgtTj")
+_RG_SHORT_VALUE_LETTERS = frozenset("efmABCgtTjdEMr")
 
 _PS_WITH_VALUE = frozenset(
     {
@@ -2579,6 +2603,7 @@ _CURL_SECRET_FLAGS = frozenset(
         "--trace-time",
     }
 )
+_CURL_WRITE_OUT_SECRET = re.compile(r"(?i)%\{header_json\}|%header\{")
 
 _WGET_SHORT_WITH_VALUE = frozenset("OPtTUoaiBeQ")
 _WGET_WITH_VALUE = frozenset(
@@ -2635,10 +2660,12 @@ def _env_split_has_no_cmd(split: str, args: list[Arg]) -> bool:
     return not rem
 
 
-def _is_proc_secret_path(path: str) -> bool:
+def _is_proc_secret_path(path: str, cwd: str | None = None) -> bool:
     if not path:
         return False
     candidate = path.removeprefix("if=")
+    if not candidate.startswith("/") and cwd:
+        candidate = posixpath.join(cwd, candidate)
     norm = re.sub(r"/+", "/", posixpath.normpath(candidate))
     return bool(_PROC_SECRET_PATH.search(norm))
 
@@ -2894,6 +2921,14 @@ def _check_lsof(rest: list[Arg]) -> Verdict:
     return ALLOW
 
 
+def _curl_write_out_exposes_headers(arg: Arg | None) -> bool:
+    if arg is None:
+        return False
+    if not arg.resolved or arg.value.startswith("@"):
+        return True
+    return bool(_CURL_WRITE_OUT_SECRET.search(arg.value))
+
+
 def _check_curl_secret(rest: list[Arg]) -> Verdict:
     i = 0
     while i < len(rest):
@@ -2901,11 +2936,21 @@ def _check_curl_secret(rest: list[Arg]) -> Verdict:
         if v == "--":
             break
         if v.startswith("--"):
-            key, eq, _ = v.partition("=")
+            key, eq, val = v.partition("=")
             if key in _CURL_SECRET_FLAGS:
                 return _deny_secret(
                     "curl による HTTP ヘッダ・詳細トレースの表示", _SECRET_HTTP_ALT
                 )
+            if key == "--write-out":
+                val_arg = (
+                    Arg(val, rest[i].resolved)
+                    if eq
+                    else (rest[i + 1] if i + 1 < len(rest) else None)
+                )
+                if _curl_write_out_exposes_headers(val_arg):
+                    return _deny_secret(
+                        "curl --write-out による HTTP ヘッダの表示", _SECRET_HTTP_ALT
+                    )
             if key in _CURL_WITH_VALUE and not eq:
                 i += 2
                 continue
@@ -2918,6 +2963,20 @@ def _check_curl_secret(rest: list[Arg]) -> Verdict:
                     return _deny_secret(
                         "curl による HTTP ヘッダ・詳細トレースの表示", _SECRET_HTTP_ALT
                     )
+                if ch == "w":
+                    rem = v[1 + j + 1 :]
+                    val_arg = (
+                        Arg(rem, rest[i].resolved)
+                        if rem
+                        else (rest[i + 1] if i + 1 < len(rest) else None)
+                    )
+                    if _curl_write_out_exposes_headers(val_arg):
+                        return _deny_secret(
+                            "curl -w による HTTP ヘッダの表示", _SECRET_HTTP_ALT
+                        )
+                    i += 1 if rem else 2
+                    consumed = True
+                    break
                 if ch in _CURL_SHORT_WITH_VALUE:
                     i += 1 if v[1 + j + 1 :] else 2
                     consumed = True
@@ -2981,8 +3040,14 @@ _SECRET_EXPOSURE_HANDLERS: dict[str, Callable[[list[Arg]], Verdict]] = {
 }
 
 
-def _check_search_proc_secret(rest: list[Arg]) -> Verdict:
+def _check_search_proc_secret(
+    name: str, rest: list[Arg], cwd: str | None = None
+) -> Verdict:
     """grep / rg のファイル引数・-f 引数での /proc/*/environ・cmdline 読み取りを遮断する。"""
+    with_value = _GREP_WITH_VALUE if name in _GREP_TOOLS else _RG_WITH_VALUE
+    short_value = (
+        _GREP_SHORT_VALUE_LETTERS if name in _GREP_TOOLS else _RG_SHORT_VALUE_LETTERS
+    )
     has_explicit_pattern = False
     positionals: list[Arg] = []
     i = 0
@@ -2998,11 +3063,11 @@ def _check_search_proc_secret(rest: list[Arg]) -> Verdict:
             if key in ("--regexp", "--file"):
                 has_explicit_pattern = True
                 target = val if eq else (rest[i + 1].value if i + 1 < len(rest) else "")
-                if key == "--file" and _is_proc_secret_path(target):
+                if key == "--file" and _is_proc_secret_path(target, cwd):
                     return _deny_secret(
                         "/proc 経由のプロセス環境変数・引数の読み取り", _SECRET_PS_ALT
                     )
-            if key in _SEARCH_WITH_VALUE and not eq:
+            if key in with_value and not eq:
                 i += 2
                 continue
             i += 1
@@ -3016,7 +3081,7 @@ def _check_search_proc_secret(rest: list[Arg]) -> Verdict:
                     target = (
                         rem if rem else (rest[i + 1].value if i + 1 < len(rest) else "")
                     )
-                    if ch == "f" and _is_proc_secret_path(target):
+                    if ch == "f" and _is_proc_secret_path(target, cwd):
                         return _deny_secret(
                             "/proc 経由のプロセス環境変数・引数の読み取り",
                             _SECRET_PS_ALT,
@@ -3024,7 +3089,7 @@ def _check_search_proc_secret(rest: list[Arg]) -> Verdict:
                     i += 1 if rem else 2
                     consumed = True
                     break
-                if ch in _SEARCH_SHORT_VALUE_LETTERS:
+                if ch in short_value:
                     i += 1 if v[1 + j + 1 :] else 2
                     consumed = True
                     break
@@ -3035,23 +3100,25 @@ def _check_search_proc_secret(rest: list[Arg]) -> Verdict:
         i += 1
     file_args = positionals if has_explicit_pattern else positionals[1:]
     for a in file_args:
-        if _is_proc_secret_path(a.value):
+        if _is_proc_secret_path(a.value, cwd):
             return _deny_secret(
                 "/proc 経由のプロセス環境変数・引数の読み取り", _SECRET_PS_ALT
             )
     return ALLOW
 
 
-def _decide_secret_exposure(name: str, rest: list[Arg]) -> Verdict:
+def _decide_secret_exposure(
+    name: str, rest: list[Arg], cwd: str | None = None
+) -> Verdict:
     """プロセス引数・環境変数・HTTP 認証ヘッダを露出させるコマンドを遮断する。"""
     handler = _SECRET_EXPOSURE_HANDLERS.get(name)
     if handler is not None:
         return handler(rest)
     if name in _SEARCH_TOOLS:
-        return _check_search_proc_secret(rest)
+        return _check_search_proc_secret(name, rest, cwd)
     if name in _FILE_READ_TOOLS:
         for a in rest:
-            if _is_proc_secret_path(a.value):
+            if _is_proc_secret_path(a.value, cwd):
                 return _deny_secret(
                     "/proc 経由のプロセス環境変数・引数の読み取り",
                     _SECRET_PS_ALT,
