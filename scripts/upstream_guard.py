@@ -1107,6 +1107,17 @@ def _unparsed(text: str, ctx: Ctx, why: str) -> Verdict:
     return ALLOW
 
 
+def _is_command_lookup(rest: list[Arg]) -> bool:
+    """POSIX `command -v` / `command -V`（`-pv`/`-pV` 等の結合含む）はコマンドを実行せず照会のみ行う。"""
+    for a in rest:
+        v = a.value
+        if v == "--" or not v.startswith("-") or v == "-":
+            break
+        if not v.startswith("--") and ("v" in v[1:] or "V" in v[1:]):
+            return True
+    return False
+
+
 def _decide_argv(
     args: list[Arg],
     ctx: Ctx,
@@ -1148,6 +1159,8 @@ def _decide_argv(
             if not args:
                 return _deny_secret("env による環境変数一覧の表示", _SECRET_ENV_ALT)
             continue
+        if name == "command" and _is_command_lookup(rest):
+            return ALLOW
         if name in _PREFIX_WRAPPERS:
             args = _skip_opts(rest, with_value=_PREFIX_WRAPPERS[name])
             if name in ("timeout", "gtimeout"):
