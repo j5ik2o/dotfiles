@@ -25,7 +25,7 @@ from urllib.parse import unquote
 DEFAULT_BLOCKED = ("nrslib",)
 EXTRA_BLOCKED_ENV = "UPSTREAM_GUARD_EXTRA_BLOCKED"
 EXTRA_BLOCKED_FILE = "~/.config/upstream-guard/extra-blocked"
-ADVICE = "上流の PR のマージと push は、上流のメンテナが行います。必要なら副元帥へ。"
+ADVICE = "上流の PR のマージ・ドラフト解除・クローズ・非ドラフト作成と push は、上流のメンテナまたはオーナーが行います。必要なら副元帥へ。"
 
 
 # ---------------------------------------------------------------------------
@@ -504,22 +504,25 @@ class Arg:
 
 
 _OPAQUE_STRONG = re.compile(
-    r"git\b[^\n]*\bpush\b|\bpush\b[^\n]*(?:github\.com|origin|upstream)|gh\b[^\n]*\bpr\b[^\n]*\bmerge\b"
+    r"git\b[^\n]*\bpush\b|\bpush\b[^\n]*(?:github\.com|origin|upstream)|gh\b[^\n]*\bpr\b[^\n]*\b(?:merge|ready|close)\b"
     r"|pulls/[^/\s]+/(?:merge|update-branch)|/merges\b|/merge-upstream\b|git/refs|/contents/"
-    r"|enablePullRequestAutoMerge|mergePullRequest|enqueuePullRequest|git-receive-pack",
+    r"|enablePullRequestAutoMerge|mergePullRequest|enqueuePullRequest"
+    r"|markPullRequestReadyForReview|convertPullRequestToDraft|closePullRequest|git-receive-pack",
     re.IGNORECASE,
 )
 _WRITE_HINT = re.compile(r"push|merge|refs|contents/|enqueue", re.IGNORECASE)
 _GRAPHQL_WRITES = re.compile(
     r"\b(enablePullRequestAutoMerge|mergePullRequest|enqueuePullRequest|mergeBranch|createRef|updateRefs?"
     r"|deleteRef|createCommitOnBranch|updatePullRequestBranch|revertPullRequest|createRelease|updateRelease"
-    r"|deleteRelease)\b",
+    r"|deleteRelease|markPullRequestReadyForReview|convertPullRequestToDraft|closePullRequest)\b",
     re.IGNORECASE,
 )
 _REST_WRITE_PATH = re.compile(
     r"^(?:pulls/[^/]+/(?:merge|update-branch)|merges|merge-upstream|git/(?:refs|tags|commits|trees|blobs)(?:/.*)?"
     r"|contents(?:/.*)?|releases(?:/.*)?|branches/[^/]+/rename|transfer|tags(?:/.*)?|)$"
 )
+_REST_PR_PATH = re.compile(r"^pulls/[^/]+$")
+_JSON_STATE_CLOSED = re.compile(r'"state"\s*:\s*"closed"', re.IGNORECASE)
 _SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "mksh"}
 _INTERPRETERS = {
     "python",
@@ -1176,9 +1179,9 @@ def _decide_tool(
     if name in ("git", "hub") or name.startswith("git-"):
         return _decide_git(args, ctx, cmd_env, args_unknown)
     if name == "gh":
-        return _decide_gh(rest, ctx, cmd_env, args_unknown)
+        return _decide_gh(rest, ctx, cmd_env, args_unknown, stdin)
     if name in ("curl", "wget", "http", "https", "xh", "xhs"):
-        return _decide_http(name, rest, ctx, stdin.text)
+        return _decide_http(name, rest, ctx, stdin)
     return ALLOW
 
 
@@ -1748,11 +1751,51 @@ _GH_BOOL = {"-w", "--web", "-c", "--comment", "-e", "--editor"}
 class GhArgs:
     positional: list[Arg]
     flags: dict[str, list[Arg]]
+    flag_order: list[tuple[str, Arg]] = field(default_factory=list)
+
+
+def _gh_takes_value(flag: str, group: str | None) -> bool:
+    takes = flag in _GH_WITH_VALUE and flag not in _GH_BOOL
+    if group == "pr" and flag in (
+        "-d",
+        "--delete-branch",
+        "--auto",
+        "--admin",
+        "--squash",
+        "--merge",
+        "--rebase",
+        "-s",
+        "-m",
+        "-r",
+        "--disable-auto",
+        "-f",
+        "--fill",
+    ):
+        return False
+    if group == "pr" and flag in (
+        "-t",
+        "--subject",
+        "-b",
+        "--body",
+        "-F",
+        "--body-file",
+        "-A",
+        "-c",
+        "--comment",
+    ):
+        return True
+    return takes
 
 
 def _parse_gh(args: list[Arg], group: str | None = None) -> GhArgs:
     positional: list[Arg] = []
     flags: dict[str, list[Arg]] = {}
+    flag_order: list[tuple[str, Arg]] = []
+
+    def record(key: str, val: Arg) -> None:
+        flags.setdefault(key, []).append(val)
+        flag_order.append((key, val))
+
     i = 0
     while i < len(args):
         v = args[i].value
@@ -1761,57 +1804,50 @@ def _parse_gh(args: list[Arg], group: str | None = None) -> GhArgs:
             break
         if v.startswith("--") and "=" in v:
             k, _, val = v.partition("=")
-            flags.setdefault(k, []).append(Arg(val, args[i].resolved))
+            record(k, Arg(val, args[i].resolved))
             i += 1
             continue
-        if (
-            v.startswith("-")
-            and len(v) > 2
-            and not v.startswith("--")
-            and v[:2] in ("-R", "-X", "-f", "-F", "-H")
-        ):
-            flags.setdefault(v[:2], []).append(Arg(v[2:], args[i].resolved))
-            i += 1
-            continue
-        if v.startswith("-") and v != "-":
-            takes = v in _GH_WITH_VALUE and v not in _GH_BOOL
-            if group == "pr" and v in (
-                "-d",
-                "--delete-branch",
-                "--auto",
-                "--admin",
-                "--squash",
-                "--merge",
-                "--rebase",
-                "-s",
-                "-m",
-                "-r",
-                "--disable-auto",
-            ):
-                takes = False
-            if group == "pr" and v in (
-                "-t",
-                "--subject",
-                "-b",
-                "--body",
-                "-F",
-                "--body-file",
-                "-A",
-            ):
-                takes = True
-            if takes and i + 1 < len(args):
-                flags.setdefault(v, []).append(args[i + 1])
+        if v.startswith("--"):
+            if _gh_takes_value(v, group) and i + 1 < len(args):
+                record(v, args[i + 1])
                 i += 2
             else:
-                flags.setdefault(v, []).append(Arg("", True))
+                record(v, Arg("", True))
                 i += 1
+            continue
+        if v.startswith("-") and v != "-":
+            letters = v[1:]
+            consumed_next = False
+            j = 0
+            while j < len(letters):
+                short = "-" + letters[j]
+                rest = letters[j + 1 :]
+                if rest.startswith("="):
+                    record(short, Arg(rest[1:], args[i].resolved))
+                    break
+                if _gh_takes_value(short, group):
+                    if rest:
+                        record(short, Arg(rest, args[i].resolved))
+                    elif i + 1 < len(args):
+                        record(short, args[i + 1])
+                        consumed_next = True
+                    else:
+                        record(short, Arg("", True))
+                    break
+                record(short, Arg("", True))
+                j += 1
+            i += 2 if consumed_next else 1
             continue
         positional.append(args[i])
         i += 1
-    return GhArgs(positional, flags)
+    return GhArgs(positional, flags, flag_order)
 
 
 def _gh_flag(p: GhArgs, *names: str) -> Arg | None:
+    name_set = set(names)
+    for k, arg in reversed(p.flag_order):
+        if k in name_set:
+            return arg
     for n in names:
         if n in p.flags:
             return p.flags[n][-1]
@@ -1892,8 +1928,20 @@ def gh_default_repos(info: RepoInfo) -> list[str]:
     return out
 
 
+def _gh_pr_is_draft(p: GhArgs) -> bool:
+    """gh pr create に有効な --draft / -d が付いているか。"""
+    draft = _gh_flag(p, "--draft", "-d")
+    if draft is None or not draft.resolved:
+        return False
+    return draft.value.strip().lower() in ("", "true", "1", "yes")
+
+
 def _decide_gh(
-    args: list[Arg], ctx: Ctx, cmd_env: dict[str, str], args_unknown: bool
+    args: list[Arg],
+    ctx: Ctx,
+    cmd_env: dict[str, str],
+    args_unknown: bool,
+    stdin: Stdin | None = None,
 ) -> Verdict:
     first_pass = _parse_gh(args)
     if not first_pass.positional:
@@ -1908,8 +1956,8 @@ def _decide_gh(
     if group == "repo" and sub == "set-default":
         ctx.dirty.add("gh repo set-default")
         return ALLOW
-    if group == "pr" and sub in ("merge", "update-branch"):
-        op = "gh pr merge" if sub == "merge" else "gh pr update-branch"
+    if group == "pr" and sub in ("merge", "update-branch", "ready", "close"):
+        op = f"gh pr {sub}"
         explicit = None
         # 番号とブランチ名は既定の宛先の PR を指す。URL のときだけ URL の宛先
         if (
@@ -1925,6 +1973,10 @@ def _decide_gh(
         if args_unknown and len(pos) <= 2:
             explicit = Arg("", False) if _gh_flag(p, "-R", "--repo") is None else None
         return _gh_target(p, ctx, cmd_env, op, explicit)
+    if group == "pr" and sub == "create":
+        if not _gh_pr_is_draft(p):
+            return _gh_target(p, ctx, cmd_env, "gh pr create（--draft なし）")
+        return ALLOW
     if group == "repo" and sub == "sync":
         if len(pos) > 2:
             return _gh_target(p, ctx, cmd_env, "gh repo sync", pos[2])
@@ -1944,7 +1996,7 @@ def _decide_gh(
     ):
         return _gh_target(p, ctx, cmd_env, f"gh release {sub}")
     if group == "api":
-        return _decide_gh_api(p, ctx, cmd_env)
+        return _decide_gh_api(p, ctx, cmd_env, stdin)
     return ALLOW
 
 
@@ -1962,7 +2014,64 @@ def _hidden_query_evidence(paths: list[str | None], ctx: Ctx) -> str:
     return "\n".join(parts)
 
 
-def _decide_gh_api(p: GhArgs, ctx: Ctx, cmd_env: dict[str, str]) -> Verdict:
+def _json_text_closes_pr(text: str) -> bool:
+    """JSON 本文に state=closed が含まれるか。"""
+    try:
+        data = json.loads(text)
+    except (ValueError, TypeError):
+        return bool(_JSON_STATE_CLOSED.search(text))
+    if isinstance(data, dict):
+        state = data.get("state")
+        return isinstance(state, str) and state.strip().lower() == "closed"
+    return False
+
+
+def _gh_api_closes_pr(
+    p: GhArgs, fields: list[Arg], ctx: Ctx, stdin: Stdin | None
+) -> bool:
+    """gh api のフィールドや --input に PR クローズ（state=closed）または未解決本文が含まれるか。"""
+    stdin_text = stdin.text if stdin is not None else None
+    for a in fields:
+        key, eq, val = a.value.partition("=")
+        if not eq:
+            if not a.resolved:
+                return True
+            continue
+        if key.strip().lower() != "state":
+            continue
+        if not a.resolved:
+            return True
+        v = val.strip()
+        if v.startswith("@"):
+            path = v[1:]
+            if path == "-":
+                if stdin_text is None or stdin_text.strip().lower() == "closed":
+                    return True
+            else:
+                full = _join(ctx.cwd, path) if not path.startswith("/") else path
+                content = ctx.files.get(full) if full else None
+                if content is None or content.strip().lower() == "closed":
+                    return True
+        elif v.lower() == "closed":
+            return True
+    for inp in p.flags.get("--input", []):
+        if not inp.resolved:
+            return True
+        path = inp.value
+        if path == "-":
+            if stdin_text is None or _json_text_closes_pr(stdin_text):
+                return True
+            continue
+        full = _join(ctx.cwd, path) if not path.startswith("/") else path
+        content = ctx.files.get(full) if full else None
+        if content is None or _json_text_closes_pr(content):
+            return True
+    return False
+
+
+def _decide_gh_api(
+    p: GhArgs, ctx: Ctx, cmd_env: dict[str, str], stdin: Stdin | None = None
+) -> Verdict:
     if len(p.positional) < 2:
         return ALLOW
     endpoint = p.positional[1]
@@ -1975,6 +2084,7 @@ def _decide_gh_api(p: GhArgs, ctx: Ctx, cmd_env: dict[str, str]) -> Verdict:
         method: str | None = "POST" if has_body else "GET"
     else:
         method = method_arg.value.upper() if method_arg.resolved else None
+    pr_close = _gh_api_closes_pr(p, fields, ctx, stdin)
     if not endpoint.resolved:
         if method in _READ_METHODS:
             return ALLOW
@@ -1985,7 +2095,9 @@ def _decide_gh_api(p: GhArgs, ctx: Ctx, cmd_env: dict[str, str]) -> Verdict:
             return _deny_unresolved(
                 "gh api の書き込み", "エンドポイントが変数やコマンド置換で決まる"
             )
-        return _check_rest_write(path, method, ctx, cmd_env, "gh api")
+        return _check_rest_write(
+            path, method, ctx, cmd_env, "gh api", pr_close=pr_close
+        )
     path = _api_path(endpoint.value)
     if path == "graphql":
         query_fields = [a for a in fields if a.value.startswith("query=")]
@@ -2010,7 +2122,7 @@ def _decide_gh_api(p: GhArgs, ctx: Ctx, cmd_env: dict[str, str]) -> Verdict:
         return ALLOW
     if method in _READ_METHODS:
         return ALLOW
-    return _check_rest_write(path, method, ctx, cmd_env, "gh api")
+    return _check_rest_write(path, method, ctx, cmd_env, "gh api", pr_close=pr_close)
 
 
 _READ_METHODS = ("GET", "HEAD")
@@ -2038,11 +2150,25 @@ def _rest_op(op_name: str, method: str | None) -> str:
     return f"{op_name} の {known}"
 
 
+def _is_rest_write(rest: str, method: str | None, pr_close: bool) -> bool:
+    if _REST_WRITE_PATH.match(rest):
+        return not (rest == "" and method not in ("PATCH", "DELETE", None))
+    return bool(
+        pr_close and _REST_PR_PATH.match(rest) and method in ("PATCH", "POST", None)
+    )
+
+
 def _check_rest_write(
-    path: str, method: str | None, ctx: Ctx, cmd_env: dict[str, str], op_name: str
+    path: str,
+    method: str | None,
+    ctx: Ctx,
+    cmd_env: dict[str, str],
+    op_name: str,
+    *,
+    pr_close: bool = False,
 ) -> Verdict:
     by_id = re.match(r"^repositories/[^/]+(?:/(.*))?$", path)
-    if by_id and _REST_WRITE_PATH.match(by_id.group(1) or ""):
+    if by_id and _is_rest_write(by_id.group(1) or "", method, pr_close):
         return _deny_unresolved(
             _rest_op(op_name, method),
             "リポジトリを数値の ID で指している",
@@ -2051,9 +2177,7 @@ def _check_rest_write(
     if not m:
         return ALLOW
     owner, repo, rest = m.group(1), m.group(2), m.group(3) or ""
-    if not _REST_WRITE_PATH.match(rest):
-        return ALLOW
-    if rest == "" and method not in ("PATCH", "DELETE", None):
+    if not _is_rest_write(rest, method, pr_close):
         return ALLOW
     op = _rest_op(op_name, method)
     if _PLACEHOLDER.fullmatch(owner) or _PLACEHOLDER.fullmatch(repo):
@@ -2131,6 +2255,7 @@ class HttpRequest:
 
     method: str | None = None
     body: list[str] = field(default_factory=list)
+    body_items: list[tuple[Arg, bool]] = field(default_factory=list)
     urls: list[Arg] = field(default_factory=list)
     unresolved_body: bool = False
     method_unknown: bool = False  # -X などはあるが、値が変数やコマンド置換で決まる
@@ -2159,6 +2284,7 @@ def _parse_http_args(name: str, args: list[Arg]) -> HttpRequest:
                     "--post-file",
                     "--body-file",
                 )
+                req.body_items.append((arg, from_file))
                 req.unresolved_body |= not arg.resolved or from_file
                 req.method = req.method or "POST"
             elif key in ("-T", "--upload-file"):
@@ -2180,7 +2306,31 @@ def _parse_http_args(name: str, args: list[Arg]) -> HttpRequest:
     return req
 
 
-def _decide_http_url(name: str, url: str, req: HttpRequest, ctx: Ctx) -> Verdict:
+def _http_closes_pr(req: HttpRequest, ctx: Ctx, stdin: Stdin | None) -> bool:
+    """curl 等の本文に PR クローズ（state=closed）または未解決本文が含まれるか。"""
+    stdin_text = stdin.text if stdin is not None else None
+    for arg, is_file in req.body_items:
+        if not arg.resolved:
+            return True
+        raw = arg.value
+        if is_file:
+            path = raw.removeprefix("@")
+            if path == "-":
+                if stdin_text is None or _json_text_closes_pr(stdin_text):
+                    return True
+            else:
+                full = _join(ctx.cwd, path) if not path.startswith("/") else path
+                content = ctx.files.get(full) if full else None
+                if content is None or _json_text_closes_pr(content):
+                    return True
+        elif _json_text_closes_pr(raw):
+            return True
+    return bool(not req.body_items and req.unresolved_body)
+
+
+def _decide_http_url(
+    name: str, url: str, req: HttpRequest, ctx: Ctx, stdin: Stdin | None = None
+) -> Verdict:
     if "git-receive-pack" in url:
         repo = repo_from_url(url.split("/git-receive-pack")[0])
         e = repo and blocked_entry(repo, ctx.blocked)
@@ -2201,30 +2351,30 @@ def _decide_http_url(name: str, url: str, req: HttpRequest, ctx: Ctx) -> Verdict
                 f"GraphQL の {m.group(1)}", "GraphQL はノード ID で宛先を指す"
             )
         return ALLOW
+    pr_close = _http_closes_pr(req, ctx, stdin)
     if req.method_unknown:
-        return _check_rest_write(path, None, ctx, {}, name)  # 書き込みとして見る
+        return _check_rest_write(path, None, ctx, {}, name, pr_close=pr_close)
     method = req.method or ("POST" if req.body else "GET")
     if method in _READ_METHODS:
         return ALLOW
-    return _check_rest_write(path, method, ctx, {}, name)
+    return _check_rest_write(path, method, ctx, {}, name, pr_close=pr_close)
 
 
-def _decide_http(
-    name: str, args: list[Arg], ctx: Ctx, stdin_text: str | None
-) -> Verdict:
+def _decide_http(name: str, args: list[Arg], ctx: Ctx, stdin: Stdin | None) -> Verdict:
     args = _split_short_flags(args)
     nexts = [i for i, a in enumerate(args) if a.value in ("--next", "-:")]
     if nexts:  # curl --next は転送ごとにメソッドと本文を分ける
         bounds = [-1, *nexts, len(args)]
         for lo, hi in itertools.pairwise(bounds):
-            v = _decide_http(name, args[lo + 1 : hi], ctx, stdin_text)
+            v = _decide_http(name, args[lo + 1 : hi], ctx, stdin)
             if not v.allowed:
                 return v
         return ALLOW
     req = _parse_http_args(name, args)
     globoff = any(a.value in ("-g", "--globoff") for a in args)
-    if stdin_text:
-        req.body.append(stdin_text)
+    if stdin is not None and stdin.text:
+        req.body.append(stdin.text)
+        req.body_items.append((Arg(stdin.text, True), False))
     for u in req.urls:
         if not u.resolved:
             if req.method_unknown or req.method not in (None, *_READ_METHODS):
@@ -2244,7 +2394,7 @@ def _decide_http(
         ):
             # curl は URL の {a,b} と [1-3] を展開する。展開した宛先は 1 つずつ追わない
             return _deny_unresolved(f"{name} の書き込み", "URL の glob で宛先が決まる")
-        v = _decide_http_url(name, u.value, req, ctx)
+        v = _decide_http_url(name, u.value, req, ctx, stdin)
         if not v.allowed:
             return v
     return ALLOW
