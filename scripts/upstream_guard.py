@@ -25,7 +25,7 @@ from urllib.parse import unquote
 DEFAULT_BLOCKED = ("nrslib",)
 EXTRA_BLOCKED_ENV = "UPSTREAM_GUARD_EXTRA_BLOCKED"
 EXTRA_BLOCKED_FILE = "~/.config/upstream-guard/extra-blocked"
-ADVICE = "上流の PR のマージと push は、上流のメンテナが行います。必要なら副元帥へ。"
+ADVICE = "上流の PR のマージ・ドラフト解除・クローズ・非ドラフト作成と push は、上流のメンテナまたはオーナーが行います。必要なら副元帥へ。"
 
 
 # ---------------------------------------------------------------------------
@@ -504,22 +504,25 @@ class Arg:
 
 
 _OPAQUE_STRONG = re.compile(
-    r"git\b[^\n]*\bpush\b|\bpush\b[^\n]*(?:github\.com|origin|upstream)|gh\b[^\n]*\bpr\b[^\n]*\bmerge\b"
+    r"git\b[^\n]*\bpush\b|\bpush\b[^\n]*(?:github\.com|origin|upstream)|gh\b[^\n]*\bpr\b[^\n]*\b(?:merge|ready|close)\b"
     r"|pulls/[^/\s]+/(?:merge|update-branch)|/merges\b|/merge-upstream\b|git/refs|/contents/"
-    r"|enablePullRequestAutoMerge|mergePullRequest|enqueuePullRequest|git-receive-pack",
+    r"|enablePullRequestAutoMerge|mergePullRequest|enqueuePullRequest"
+    r"|markPullRequestReadyForReview|convertPullRequestToDraft|closePullRequest|git-receive-pack",
     re.IGNORECASE,
 )
 _WRITE_HINT = re.compile(r"push|merge|refs|contents/|enqueue", re.IGNORECASE)
 _GRAPHQL_WRITES = re.compile(
     r"\b(enablePullRequestAutoMerge|mergePullRequest|enqueuePullRequest|mergeBranch|createRef|updateRefs?"
     r"|deleteRef|createCommitOnBranch|updatePullRequestBranch|revertPullRequest|createRelease|updateRelease"
-    r"|deleteRelease)\b",
+    r"|deleteRelease|markPullRequestReadyForReview|convertPullRequestToDraft|closePullRequest)\b",
     re.IGNORECASE,
 )
 _REST_WRITE_PATH = re.compile(
     r"^(?:pulls/[^/]+/(?:merge|update-branch)|merges|merge-upstream|git/(?:refs|tags|commits|trees|blobs)(?:/.*)?"
     r"|contents(?:/.*)?|releases(?:/.*)?|branches/[^/]+/rename|transfer|tags(?:/.*)?|)$"
 )
+_REST_PR_PATH = re.compile(r"^pulls/[^/]+$")
+_JSON_STATE_CLOSED = re.compile(r'"state"\s*:\s*"closed"', re.IGNORECASE)
 _SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "mksh"}
 _INTERPRETERS = {
     "python",
@@ -1176,7 +1179,7 @@ def _decide_tool(
     if name in ("git", "hub") or name.startswith("git-"):
         return _decide_git(args, ctx, cmd_env, args_unknown)
     if name == "gh":
-        return _decide_gh(rest, ctx, cmd_env, args_unknown)
+        return _decide_gh(rest, ctx, cmd_env, args_unknown, stdin.text)
     if name in ("curl", "wget", "http", "https", "xh", "xhs"):
         return _decide_http(name, rest, ctx, stdin.text)
     return ALLOW
@@ -1787,6 +1790,8 @@ def _parse_gh(args: list[Arg], group: str | None = None) -> GhArgs:
                 "-m",
                 "-r",
                 "--disable-auto",
+                "-f",
+                "--fill",
             ):
                 takes = False
             if group == "pr" and v in (
@@ -1797,6 +1802,8 @@ def _parse_gh(args: list[Arg], group: str | None = None) -> GhArgs:
                 "-F",
                 "--body-file",
                 "-A",
+                "-c",
+                "--comment",
             ):
                 takes = True
             if takes and i + 1 < len(args):
@@ -1892,8 +1899,20 @@ def gh_default_repos(info: RepoInfo) -> list[str]:
     return out
 
 
+def _gh_pr_is_draft(p: GhArgs) -> bool:
+    """gh pr create に有効な --draft / -d が付いているか。"""
+    draft = _gh_flag(p, "--draft", "-d")
+    if draft is None or not draft.resolved:
+        return False
+    return draft.value.strip().lower() in ("", "true", "1", "yes")
+
+
 def _decide_gh(
-    args: list[Arg], ctx: Ctx, cmd_env: dict[str, str], args_unknown: bool
+    args: list[Arg],
+    ctx: Ctx,
+    cmd_env: dict[str, str],
+    args_unknown: bool,
+    stdin_text: str | None = None,
 ) -> Verdict:
     first_pass = _parse_gh(args)
     if not first_pass.positional:
@@ -1908,8 +1927,8 @@ def _decide_gh(
     if group == "repo" and sub == "set-default":
         ctx.dirty.add("gh repo set-default")
         return ALLOW
-    if group == "pr" and sub in ("merge", "update-branch"):
-        op = "gh pr merge" if sub == "merge" else "gh pr update-branch"
+    if group == "pr" and sub in ("merge", "update-branch", "ready", "close"):
+        op = f"gh pr {sub}"
         explicit = None
         # 番号とブランチ名は既定の宛先の PR を指す。URL のときだけ URL の宛先
         if (
@@ -1925,6 +1944,10 @@ def _decide_gh(
         if args_unknown and len(pos) <= 2:
             explicit = Arg("", False) if _gh_flag(p, "-R", "--repo") is None else None
         return _gh_target(p, ctx, cmd_env, op, explicit)
+    if group == "pr" and sub == "create":
+        if not _gh_pr_is_draft(p):
+            return _gh_target(p, ctx, cmd_env, "gh pr create（--draft なし）")
+        return ALLOW
     if group == "repo" and sub == "sync":
         if len(pos) > 2:
             return _gh_target(p, ctx, cmd_env, "gh repo sync", pos[2])
@@ -1944,7 +1967,7 @@ def _decide_gh(
     ):
         return _gh_target(p, ctx, cmd_env, f"gh release {sub}")
     if group == "api":
-        return _decide_gh_api(p, ctx, cmd_env)
+        return _decide_gh_api(p, ctx, cmd_env, stdin_text)
     return ALLOW
 
 
@@ -1962,7 +1985,64 @@ def _hidden_query_evidence(paths: list[str | None], ctx: Ctx) -> str:
     return "\n".join(parts)
 
 
-def _decide_gh_api(p: GhArgs, ctx: Ctx, cmd_env: dict[str, str]) -> Verdict:
+def _json_text_closes_pr(text: str) -> bool:
+    """JSON 本文に state=closed が含まれるか。"""
+    try:
+        data = json.loads(text)
+    except (ValueError, TypeError):
+        return bool(_JSON_STATE_CLOSED.search(text))
+    if isinstance(data, dict):
+        state = data.get("state")
+        return isinstance(state, str) and state.strip().lower() == "closed"
+    return False
+
+
+def _gh_api_closes_pr(
+    p: GhArgs, fields: list[Arg], ctx: Ctx, stdin_text: str | None
+) -> bool:
+    """gh api のフィールドや --input に PR クローズ（state=closed）が含まれるか。"""
+    for a in fields:
+        key, eq, val = a.value.partition("=")
+        if not eq or key.strip().lower() != "state":
+            continue
+        if not a.resolved:
+            return True
+        v = val.strip()
+        if v.startswith("@"):
+            path = v[1:]
+            if path == "-":
+                if stdin_text and stdin_text.strip().lower() == "closed":
+                    return True
+            else:
+                full = _join(ctx.cwd, path) if not path.startswith("/") else path
+                content = ctx.files.get(full) if full else None
+                if content is not None and content.strip().lower() == "closed":
+                    return True
+        elif v.lower() == "closed":
+            return True
+    for inp in p.flags.get("--input", []):
+        if not inp.resolved:
+            if _JSON_STATE_CLOSED.search(ctx.script_text):
+                return True
+            continue
+        path = inp.value
+        if path == "-":
+            if stdin_text and _json_text_closes_pr(stdin_text):
+                return True
+            continue
+        full = _join(ctx.cwd, path) if not path.startswith("/") else path
+        content = ctx.files.get(full) if full else None
+        if content is not None:
+            if _json_text_closes_pr(content):
+                return True
+        elif _JSON_STATE_CLOSED.search(ctx.script_text):
+            return True
+    return False
+
+
+def _decide_gh_api(
+    p: GhArgs, ctx: Ctx, cmd_env: dict[str, str], stdin_text: str | None = None
+) -> Verdict:
     if len(p.positional) < 2:
         return ALLOW
     endpoint = p.positional[1]
@@ -1975,6 +2055,7 @@ def _decide_gh_api(p: GhArgs, ctx: Ctx, cmd_env: dict[str, str]) -> Verdict:
         method: str | None = "POST" if has_body else "GET"
     else:
         method = method_arg.value.upper() if method_arg.resolved else None
+    pr_close = _gh_api_closes_pr(p, fields, ctx, stdin_text)
     if not endpoint.resolved:
         if method in _READ_METHODS:
             return ALLOW
@@ -1985,7 +2066,9 @@ def _decide_gh_api(p: GhArgs, ctx: Ctx, cmd_env: dict[str, str]) -> Verdict:
             return _deny_unresolved(
                 "gh api の書き込み", "エンドポイントが変数やコマンド置換で決まる"
             )
-        return _check_rest_write(path, method, ctx, cmd_env, "gh api")
+        return _check_rest_write(
+            path, method, ctx, cmd_env, "gh api", pr_close=pr_close
+        )
     path = _api_path(endpoint.value)
     if path == "graphql":
         query_fields = [a for a in fields if a.value.startswith("query=")]
@@ -2010,7 +2093,7 @@ def _decide_gh_api(p: GhArgs, ctx: Ctx, cmd_env: dict[str, str]) -> Verdict:
         return ALLOW
     if method in _READ_METHODS:
         return ALLOW
-    return _check_rest_write(path, method, ctx, cmd_env, "gh api")
+    return _check_rest_write(path, method, ctx, cmd_env, "gh api", pr_close=pr_close)
 
 
 _READ_METHODS = ("GET", "HEAD")
@@ -2038,11 +2121,25 @@ def _rest_op(op_name: str, method: str | None) -> str:
     return f"{op_name} の {known}"
 
 
+def _is_rest_write(rest: str, method: str | None, pr_close: bool) -> bool:
+    if _REST_WRITE_PATH.match(rest):
+        return not (rest == "" and method not in ("PATCH", "DELETE", None))
+    return bool(
+        pr_close and _REST_PR_PATH.match(rest) and method in ("PATCH", "POST", None)
+    )
+
+
 def _check_rest_write(
-    path: str, method: str | None, ctx: Ctx, cmd_env: dict[str, str], op_name: str
+    path: str,
+    method: str | None,
+    ctx: Ctx,
+    cmd_env: dict[str, str],
+    op_name: str,
+    *,
+    pr_close: bool = False,
 ) -> Verdict:
     by_id = re.match(r"^repositories/[^/]+(?:/(.*))?$", path)
-    if by_id and _REST_WRITE_PATH.match(by_id.group(1) or ""):
+    if by_id and _is_rest_write(by_id.group(1) or "", method, pr_close):
         return _deny_unresolved(
             _rest_op(op_name, method),
             "リポジトリを数値の ID で指している",
@@ -2051,9 +2148,7 @@ def _check_rest_write(
     if not m:
         return ALLOW
     owner, repo, rest = m.group(1), m.group(2), m.group(3) or ""
-    if not _REST_WRITE_PATH.match(rest):
-        return ALLOW
-    if rest == "" and method not in ("PATCH", "DELETE", None):
+    if not _is_rest_write(rest, method, pr_close):
         return ALLOW
     op = _rest_op(op_name, method)
     if _PLACEHOLDER.fullmatch(owner) or _PLACEHOLDER.fullmatch(repo):
@@ -2180,6 +2275,23 @@ def _parse_http_args(name: str, args: list[Arg]) -> HttpRequest:
     return req
 
 
+def _http_closes_pr(req: HttpRequest, ctx: Ctx) -> bool:
+    """curl 等の本文（または @file）に PR クローズ（state=closed）が含まれるか。"""
+    for raw in req.body:
+        if raw.startswith("@"):
+            path = raw[1:]
+            full = _join(ctx.cwd, path) if not path.startswith("/") else path
+            content = ctx.files.get(full) if full else None
+            if content is not None:
+                if _json_text_closes_pr(content):
+                    return True
+            elif _JSON_STATE_CLOSED.search(ctx.script_text):
+                return True
+        elif _json_text_closes_pr(raw):
+            return True
+    return False
+
+
 def _decide_http_url(name: str, url: str, req: HttpRequest, ctx: Ctx) -> Verdict:
     if "git-receive-pack" in url:
         repo = repo_from_url(url.split("/git-receive-pack")[0])
@@ -2201,12 +2313,13 @@ def _decide_http_url(name: str, url: str, req: HttpRequest, ctx: Ctx) -> Verdict
                 f"GraphQL の {m.group(1)}", "GraphQL はノード ID で宛先を指す"
             )
         return ALLOW
+    pr_close = _http_closes_pr(req, ctx)
     if req.method_unknown:
-        return _check_rest_write(path, None, ctx, {}, name)  # 書き込みとして見る
+        return _check_rest_write(path, None, ctx, {}, name, pr_close=pr_close)
     method = req.method or ("POST" if req.body else "GET")
     if method in _READ_METHODS:
         return ALLOW
-    return _check_rest_write(path, method, ctx, {}, name)
+    return _check_rest_write(path, method, ctx, {}, name, pr_close=pr_close)
 
 
 def _decide_http(

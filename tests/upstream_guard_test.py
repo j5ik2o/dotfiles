@@ -185,16 +185,49 @@ CASES: list[tuple[str, str, str | None, dict[str, str]]] = [
     (D, "export GH_REPO=nrslib/takt; gh pr merge 12", "/w/mine", {}),
     (D, "cd /w/clone && gh pr merge 12 -m", "/w/mine", {}),
     (D, "gh pr merge 12 -t 'subject' -b 'body' -R nrslib/takt", "/w/mine", {}),
+    (D, 'gh pr merge --comment "x" https://github.com/nrslib/takt/pull/1', "/w/mine", {}),
+    (D, 'gh pr merge -c "x" https://github.com/nrslib/takt/pull/1', "/w/mine", {}),
+    (D, "gh pr merge --auto --squash 2101 -R nrslib/takt", "/w/mine", {}),
+    (D, "gh pr merge --auto https://github.com/nrslib/takt/pull/2101", "/w/mine", {}),
     (D, "gh pr update-branch 12 -R nrslib/takt", "/w/mine", {}),
+    # --- gh pr ready / close / 非ドラフト create -----------------------------
+    (D, "gh pr ready 2101 -R nrslib/takt", "/w/mine", {}),
+    (D, "gh pr ready --undo 2101 --repo=nrslib/takt", "/w/mine", {}),
+    (D, "gh pr ready https://github.com/nrslib/takt/pull/2101", "/w/mine", {}),
+    (D, "gh pr ready github.com/nrslib/takt/pull/2101", "/w/mine", {}),
+    (D, "GH_REPO=nrslib/takt gh pr ready 2101", "/w/mine", {}),
+    (D, "gh pr ready 2101", "/w/clone", {}),
+    (D, "gh pr close 2101 -R nrslib/takt", "/w/mine", {}),
+    (D, 'gh pr close -c "closing" https://github.com/nrslib/takt/pull/2101', "/w/mine", {}),
+    (D, 'gh pr close --comment "msg" -d 2101 -Rnrslib/takt', "/w/mine", {}),
+    (D, "gh pr close 2101", "/w/clone", {}),
+    (D, "git -C /w/clone push origin HEAD", "/w/mine", {}),
+    (D, 'gh pr create -R nrslib/takt --title "t" --body "b"', "/w/mine", {}),
+    (D, 'gh pr create --draft=false -R nrslib/takt --title "t" --body "b"', "/w/mine", {}),
+    (D, 'gh pr create --title "t" --body "b"', "/w/clone", {}),
+    (D, 'GH_REPO=nrslib/takt gh pr create --title "t" --body "b"', "/w/mine", {}),
     (A, "gh pr merge 12", "/w/takt", {}),  # set-default が origin（j5ik2o/takt）
     (A, "gh pr merge 12 -R j5ik2o/takt --squash --auto", "/w/takt", {}),
     (A, "gh pr merge https://github.com/j5ik2o/takt/pull/3", "/w/clone", {}),
     (A, "gh pr merge 3 --squash", "/w/corp", {}),
     (A, "gh pr merge 3", "/w/mine", {}),
+    (A, "gh pr ready 100 -R j5ik2o/takt", "/w/mine", {}),
+    (A, "gh pr close 100 -R j5ik2o/takt", "/w/mine", {}),
+    (A, 'gh pr ready "$PR" -R j5ik2o/takt', "/w/mine", {}),
     # --- gh pr / issue の書き込み以外 ---------------------------------------
     (A, "gh pr create -R nrslib/takt --draft --title t --body b", "/w/takt", {}),
+    (A, "gh pr create -d -R nrslib/takt --title t --body b", "/w/mine", {}),
+    (A, "gh pr create -f -d -R nrslib/takt", "/w/mine", {}),
+    (A, 'gh pr create -R j5ik2o/takt --title "t" --body "b"', "/w/mine", {}),
+    (A, 'gh pr create --title "t" --body "b"', "/w/takt", {}),
     (A, "gh pr comment 12 -R nrslib/takt --body 'thanks'", "/w/mine", {}),
-    (A, "gh pr ready 12 -R nrslib/takt", "/w/mine", {}),
+    (
+        A,
+        'gh pr comment 100 -R j5ik2o/takt --body "gh pr ready -R nrslib/takt は禁止"',
+        "/w/mine",
+        {},
+    ),
+    (A, "gh repo create -c my-repo", "/w/mine", {}),
     (
         A,
         "gh pr view 12 -R nrslib/takt --json mergeable,mergeStateStatus",
@@ -211,6 +244,67 @@ CASES: list[tuple[str, str, str | None, dict[str, str]]] = [
     (A, "gh pr list -R nrslib/takt --search 'is:merged'", "/w/mine", {}),
     # --- gh api（REST） ----------------------------------------------------
     (D, "gh api -X PUT repos/nrslib/takt/pulls/12/merge", "/w/mine", {}),
+    (D, "gh api -X PATCH repos/nrslib/takt/pulls/2101 -f state=closed", "/w/mine", {}),
+    (D, "gh api -X PATCH repos/nrslib/takt/pulls/2101 -F state=closed", "/w/mine", {}),
+    (D, "gh api -X PATCH repos/nrslib/takt/pulls/2101 --field state=closed", "/w/mine", {}),
+    (D, "gh api -X PATCH repos/nrslib/takt/pulls/2101 --raw-field state=closed", "/w/mine", {}),
+    (D, "gh api -X PATCH repos/nrslib/takt/pulls/2101 -fstate=closed", "/w/mine", {}),
+    (
+        D,
+        'gh api -X PATCH repos/nrslib/takt/pulls/2101 --input - <<< \'{"state":"closed"}\'',
+        "/w/mine",
+        {},
+    ),
+    (D, "gh api -X PATCH repos/nrslib/takt/pulls/$PR -f state=closed", "/w/mine", {}),
+    (
+        D,
+        'curl -X PATCH https://api.github.com/repos/nrslib/takt/pulls/2101 -d \'{"state":"closed"}\'',
+        "/w/mine",
+        {},
+    ),
+    (
+        A,
+        'gh api -X PATCH repos/nrslib/takt/pulls/2101 -f body="updated draft"',
+        "/w/mine",
+        {},
+    ),
+    (
+        A,
+        'gh api -X PATCH repos/nrslib/takt/pulls/2101 -f title="new title" -f body="body"',
+        "/w/mine",
+        {},
+    ),
+    (
+        A,
+        'gh api -X PATCH repos/nrslib/takt/pulls/2101 --input - <<< \'{"body":"updated"}\'',
+        "/w/mine",
+        {},
+    ),
+    (A, "gh api -X PATCH repos/j5ik2o/takt/pulls/2101 -f state=closed", "/w/mine", {}),
+    (
+        A,
+        'curl -X PATCH https://api.github.com/repos/nrslib/takt/pulls/2101 -d \'{"body":"updated"}\'',
+        "/w/mine",
+        {},
+    ),
+    (
+        D,
+        "gh api graphql -f query='mutation { markPullRequestReadyForReview(input:{pullRequestId:\"x\"}) { clientMutationId } }'",
+        "/w/clone",
+        {},
+    ),
+    (
+        D,
+        "gh api graphql -f query='mutation { convertPullRequestToDraft(input:{pullRequestId:\"x\"}) { clientMutationId } }'",
+        "/w/clone",
+        {},
+    ),
+    (
+        D,
+        "gh api graphql -f query='mutation { closePullRequest(input:{pullRequestId:\"x\"}) { clientMutationId } }'",
+        "/w/clone",
+        {},
+    ),
     (
         D,
         "gh api --method PUT /repos/nrslib/takt/pulls/12/merge -f merge_method=squash",
@@ -3191,6 +3285,76 @@ class CursorHook(unittest.TestCase):
         finally:
             os.environ.clear()
             os.environ.update(saved)
+
+
+class PrLifecycleAndRestCloseTests(unittest.TestCase):
+    def test_comment_flag_scoped_to_pr_group(self):
+        repo_parsed = ug._parse_gh(
+            [
+                ug.Arg("repo", True),
+                ug.Arg("create", True),
+                ug.Arg("-c", True),
+                ug.Arg("my-repo", True),
+            ],
+            "repo",
+        )
+        self.assertEqual([a.value for a in repo_parsed.positional], ["repo", "create", "my-repo"])
+        self.assertEqual([a.value for a in repo_parsed.flags["-c"]], [""])
+
+        pr_parsed = ug._parse_gh(
+            [
+                ug.Arg("pr", True),
+                ug.Arg("close", True),
+                ug.Arg("-c", True),
+                ug.Arg("closing", True),
+                ug.Arg("https://github.com/nrslib/takt/pull/2101", True),
+            ],
+            "pr",
+        )
+        self.assertEqual(
+            [a.value for a in pr_parsed.positional],
+            ["pr", "close", "https://github.com/nrslib/takt/pull/2101"],
+        )
+        self.assertEqual([a.value for a in pr_parsed.flags["-c"]], ["closing"])
+
+    def test_rest_patch_input_file_state_closed_vs_body(self):
+        v_close = ug.decide(
+            "gh api -X PATCH repos/nrslib/takt/pulls/2101 --input /tmp/close.json",
+            "/w/mine",
+            {},
+            ug.DEFAULT_BLOCKED,
+            REPOS,
+            files={"/tmp/close.json": '{"state": "closed"}'},
+        )
+        self.assertEqual(v_close.kind, "deny")
+
+        v_body = ug.decide(
+            "gh api -X PATCH repos/nrslib/takt/pulls/2101 --input /tmp/body.json",
+            "/w/mine",
+            {},
+            ug.DEFAULT_BLOCKED,
+            REPOS,
+            files={"/tmp/body.json": '{"body": "mentions \\"state\\": \\"closed\\""}'},
+        )
+        self.assertEqual(v_body.kind, "allow")
+
+    def test_empty_cwd_estimated_deny_for_pr_close_and_ready(self):
+        where = ug.Where(cwd=None, hints=("/w/clone",), source="none")
+        for cmd in ("gh pr close 2101", "gh pr ready 2101"):
+            v = ug.decide_located(cmd, where, {}, ug.DEFAULT_BLOCKED, REPOS)
+            self.assertEqual(v.kind, "deny", cmd)
+            self.assertTrue(v.estimated, cmd)
+
+    def test_owner_interactive_session_is_not_blocked(self):
+        payload = json.dumps(
+            {
+                "tool_name": "Bash",
+                "tool_input": {"command": "gh pr close 2101 -R nrslib/takt"},
+                "cwd": "/w/mine",
+            }
+        )
+        code, out = ug.hook_main(payload, {})
+        self.assertEqual((code, out), (0, ""))
 
 
 if __name__ == "__main__":
