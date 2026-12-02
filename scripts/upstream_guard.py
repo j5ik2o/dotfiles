@@ -10,6 +10,7 @@ PreToolUse から呼ばれる入口で、Orca が起動したセッション（O
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import itertools
 import json
 import os
@@ -889,7 +890,11 @@ def _decide_cmd(cmd: Cmd, ctx: Ctx) -> Verdict:
             target_arg, v = _expand(r.target, ctx)
             if not v.allowed:
                 return v
-            if r.op in ("<", "<>") and _is_proc_secret_path(target_arg.value, ctx.cwd):
+            if r.op in ("<", "<>") and _is_proc_secret_path(
+                target_arg.value,
+                ctx.cwd,
+                allow_glob=not _is_fully_quoted(r.target.raw),
+            ):
                 return _deny_secret(
                     "/proc 経由のプロセス環境変数・引数の読み取り",
                     _SECRET_PS_ALT,
@@ -1144,19 +1149,27 @@ def _decide_argv(
         if builtin is not None:
             return builtin
         if name == "env":
+            if args_unknown:
+                return _deny_secret("動的引数付きの env 実行", _SECRET_ENV_ALT)
+            if _has_info_flag(rest):
+                return ALLOW
             ctx = _env_without(ctx, rest)
             args, chdir, split = _strip_env(rest, cmd_env)
             if chdir is not None:
                 ctx = _with_cwd(ctx, chdir)
             if split is not None:
+                if _ENV_SPLIT_UNSUPPORTED.search(split):
+                    return _deny_secret(
+                        "env -S の特殊エスケープを含むコマンド分割", _SECRET_ENV_ALT
+                    )
                 try:
                     split_args = [Arg(w, True) for w in shlex.split(split)] + list(args)
                 except ValueError:
-                    sub = _child(ctx)
-                    sub.vars.update(cmd_env)
-                    return _decide_script(
-                        split + " " + " ".join(shlex.quote(a.value) for a in args), sub
+                    return _deny_secret(
+                        "env -S の解析不能なコマンド分割", _SECRET_ENV_ALT
                     )
+                if _has_info_flag(split_args):
+                    return ALLOW
                 ctx = _env_without(ctx, split_args)
                 args, chdir2, _ = _strip_env(split_args, cmd_env)
                 if chdir2 is not None:
@@ -1192,7 +1205,9 @@ def _decide_tool(
 ) -> Verdict:
     """包みを剥がしたあとの、実際に動くコマンドを判定する。"""
     rest = args[1:]
-    secret_verdict = _decide_secret_exposure(name, rest, ctx.cwd)
+    secret_verdict = _decide_secret_exposure(
+        name, rest, ctx.cwd, args_unknown=args_unknown
+    )
     if not secret_verdict.allowed:
         return secret_verdict
     if name == "parallel":  # 引数をコマンドとして実行する
@@ -2448,9 +2463,9 @@ _SECRET_LSOF_ALT = "lsof -nP -iTCP:<PORT> -sTCP:LISTEN（対象ポートに限�
 _SAFE_ENV_VARS = frozenset(
     {"PATH", "HOME", "USER", "SHELL", "PWD", "LANG", "LC_ALL", "TERM", "TMPDIR"}
 )
-_PROC_SECRET_PATH = re.compile(
-    r"(?:^|/)proc/[^/\s]+(?:/task/[^/\s]+)?/(?:environ|cmdline)$"
-)
+_INFO_FLAGS = frozenset({"--help", "--version"})
+_ENV_SPLIT_UNSUPPORTED = re.compile(r"\\[_cfnrtv#$]|\$\{")
+_PROC_SECRET_PATH = re.compile(r"^/proc/[^/\s]+(?:/task/[^/\s]+)?/(?:environ|cmdline)$")
 _FILE_READ_TOOLS = frozenset(
     {
         "cat",
@@ -2669,14 +2684,57 @@ def _deny_secret(what: str, alternative: str) -> Verdict:
     )
 
 
-def _is_proc_secret_path(path: str, cwd: str | None = None) -> bool:
+def _has_info_flag(rest: list[Arg], extra: frozenset[str] = frozenset()) -> bool:
+    info = _INFO_FLAGS | extra
+    for a in rest:
+        if a.value == "--":
+            break
+        if a.value in info:
+            return True
+    return False
+
+
+def _is_fully_quoted(raw: str) -> bool:
+    return len(raw) >= 2 and (
+        (raw[0] == "'" and raw[-1] == "'") or (raw[0] == '"' and raw[-1] == '"')
+    )
+
+
+def _proc_glob_matches(norm: str) -> bool:
+    if not any(ch in norm for ch in "*?["):
+        return False
+    parts = [p for p in norm.lstrip("/").split("/") if p]
+    if not parts or not fnmatch.fnmatchcase("proc", parts[0]):
+        return False
+    if "**" in parts:
+        return fnmatch.fnmatchcase("environ", parts[-1]) or fnmatch.fnmatchcase(
+            "cmdline", parts[-1]
+        )
+    if len(parts) == 3:
+        return fnmatch.fnmatchcase("environ", parts[2]) or fnmatch.fnmatchcase(
+            "cmdline", parts[2]
+        )
+    if len(parts) == 5 and fnmatch.fnmatchcase("task", parts[2]):
+        return fnmatch.fnmatchcase("environ", parts[4]) or fnmatch.fnmatchcase(
+            "cmdline", parts[4]
+        )
+    return False
+
+
+def _is_proc_secret_path(
+    path: str, cwd: str | None = None, *, allow_glob: bool = False
+) -> bool:
     if not path:
         return False
     candidate = path.removeprefix("if=")
     if not candidate.startswith("/") and cwd:
         candidate = posixpath.join(cwd, candidate)
     norm = re.sub(r"/+", "/", posixpath.normpath(candidate))
-    return bool(_PROC_SECRET_PATH.search(norm))
+    if _PROC_SECRET_PATH.search(norm):
+        return True
+    if allow_glob and norm.startswith("/"):
+        return _proc_glob_matches(norm)
+    return False
 
 
 def _check_shell_var_dump(name: str, rest: list[Arg]) -> Verdict:
@@ -2703,6 +2761,8 @@ def _check_shell_var_dump(name: str, rest: list[Arg]) -> Verdict:
 
 
 def _check_printenv(rest: list[Arg]) -> Verdict:
+    if _has_info_flag(rest):
+        return ALLOW
     names: list[Arg] = []
     end_opts = False
     for a in rest:
@@ -2776,6 +2836,8 @@ def _ps_has_dangerous_format(format_specs: list[Arg]) -> bool:
 
 
 def _check_ps(rest: list[Arg]) -> Verdict:
+    if _has_info_flag(rest, frozenset({"--info", "-V"})):
+        return ALLOW
     format_specs: list[Arg] = []
     flags: set[str] = set()
     i = 0
@@ -2824,6 +2886,8 @@ def _check_ps(rest: list[Arg]) -> Verdict:
 
 
 def _check_pgrep(rest: list[Arg]) -> Verdict:
+    if _has_info_flag(rest, frozenset({"-V"})):
+        return ALLOW
     has_a = False
     has_l = False
     has_f = False
@@ -2874,7 +2938,10 @@ _LSOF_SELECTOR_WITH_VAL = frozenset("pucgdD")
 
 def _check_lsof(rest: list[Arg]) -> Verdict:
     """lsof は対象ポートに限定した -i 照会のみ許可し、OR 合成による無制限一覧を遮断する。"""
+    if _has_info_flag(rest, frozenset({"-h", "-?", "-v"})):
+        return ALLOW
     has_port_filter = False
+    has_unbounded_net = False
     has_other_selector = False
     has_and = False
     i = 0
@@ -2889,14 +2956,14 @@ def _check_lsof(rest: list[Arg]) -> Verdict:
                 has_port_filter = True
                 i += 2
             else:
-                has_other_selector = True
+                has_unbounded_net = True
                 i += 1
             continue
         if v.startswith("-i") and len(v) > 2:
             if ":" in v[2:]:
                 has_port_filter = True
             else:
-                has_other_selector = True
+                has_unbounded_net = True
             i += 1
             continue
         if v.startswith("-") and len(v) > 1 and not v.startswith("--"):
@@ -2925,7 +2992,7 @@ def _check_lsof(rest: list[Arg]) -> Verdict:
             continue
         has_other_selector = True
         i += 1
-    if not has_port_filter or (has_other_selector and not has_and):
+    if not has_port_filter or has_unbounded_net or (has_other_selector and not has_and):
         return _deny_secret("lsof によるオープンファイル一覧の表示", _SECRET_LSOF_ALT)
     return ALLOW
 
@@ -3152,17 +3219,19 @@ def _check_search_proc_secret(
 
 
 def _decide_secret_exposure(
-    name: str, rest: list[Arg], cwd: str | None = None
+    name: str, rest: list[Arg], cwd: str | None = None, *, args_unknown: bool = False
 ) -> Verdict:
     """プロセス引数・環境変数・HTTP 認証ヘッダを露出させるコマンドを遮断する。"""
     handler = _SECRET_EXPOSURE_HANDLERS.get(name)
     if handler is not None:
+        if args_unknown:
+            return _deny_secret(f"動的引数付きの {name} 実行", _SECRET_PS_ALT)
         return handler(rest)
     if name in _SEARCH_TOOLS:
         return _check_search_proc_secret(name, rest, cwd)
     if name in _FILE_READ_TOOLS:
         for a in rest:
-            if _is_proc_secret_path(a.value, cwd):
+            if _is_proc_secret_path(a.value, cwd, allow_glob=True):
                 return _deny_secret(
                     "/proc 経由のプロセス環境変数・引数の読み取り",
                     _SECRET_PS_ALT,
