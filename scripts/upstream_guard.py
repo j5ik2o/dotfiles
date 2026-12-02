@@ -886,9 +886,14 @@ def _decide_cmd(cmd: Cmd, ctx: Ctx) -> Verdict:
         args.append(a)
     for r in cmd.redirects:
         if r.target is not None:
-            _, v = _expand(r.target, ctx)
+            target_arg, v = _expand(r.target, ctx)
             if not v.allowed:
                 return v
+            if r.op in ("<", "<>") and _is_proc_secret_path(target_arg.value):
+                return _deny_secret(
+                    "/proc 経由のプロセス環境変数・引数の読み取り",
+                    _SECRET_PS_ALT,
+                )
         if r.heredoc is not None and r.expands:
             parts: list[tuple[str, str]] = []
             _read_double(r.heredoc.replace('"', "'") + '"', 0, parts)
@@ -992,6 +997,10 @@ def _shell_builtin(
 ) -> Verdict | None:
     """シェルの状態を変える組み込み。該当しなければ None。"""
     if name in ("export", "readonly", "local", "declare", "typeset"):
+        if name in ("export", "declare", "typeset"):
+            v = _check_shell_var_dump(name, rest)
+            if not v.allowed:
+                return v
         for a in rest:
             m = _ASSIGN.match(a.value) if a.resolved else None
             if m:
@@ -1134,6 +1143,8 @@ def _decide_argv(
                 return _decide_script(
                     split + " " + " ".join(shlex.quote(a.value) for a in args), sub
                 )
+            if not args:
+                return _deny_secret("env による環境変数一覧の表示", _SECRET_ENV_ALT)
             continue
         if name in _PREFIX_WRAPPERS:
             args = _skip_opts(rest, with_value=_PREFIX_WRAPPERS[name])
@@ -1161,6 +1172,9 @@ def _decide_tool(
 ) -> Verdict:
     """包みを剥がしたあとの、実際に動くコマンドを判定する。"""
     rest = args[1:]
+    secret_verdict = _decide_secret_exposure(name, rest)
+    if not secret_verdict.allowed:
+        return secret_verdict
     if name == "parallel":  # 引数をコマンドとして実行する
         return _opaque(
             " ".join(a.value for a in rest), ctx, "parallel の中身は解析しない"
@@ -2206,13 +2220,13 @@ def _check_rest_write(
 _CURL_WITH_VALUE = {
     "-X", "--request", "-d", "--data", "--data-raw", "--data-binary", "--data-urlencode", "--json", "-F",
     "--form", "-T", "--upload-file", "-H", "--header", "-o", "--output", "-u", "--user", "-A", "--user-agent",
-    "-e", "--referer", "-b", "--cookie", "-c", "--cookie-jar", "-K", "--config", "--max-time", "-m",
-    "--connect-timeout", "-w", "--write-out", "--url", "--method", "--post-data", "--body-data",
-    "--post-file", "--body-file",
+    "-e", "--referer", "-b", "--cookie", "-c", "--cookie-jar", "-D", "--dump-header", "-K", "--config",
+    "--max-time", "-m", "--connect-timeout", "-w", "--write-out", "--url", "--method", "--post-data",
+    "--body-data", "--post-file", "--body-file",
 }  # fmt: skip
 
 
-_CURL_SHORT_WITH_VALUE = set("XdFTHouAebcKmwE")
+_CURL_SHORT_WITH_VALUE = set("XdFTHouAebcDKmwE")
 
 
 def _split_short_flags(args: list[Arg]) -> list[Arg]:
@@ -2397,6 +2411,460 @@ def _decide_http(name: str, args: list[Arg], ctx: Ctx, stdin: Stdin | None) -> V
         v = _decide_http_url(name, u.value, req, ctx, stdin)
         if not v.allowed:
             return v
+    return ALLOW
+
+
+# --- 秘密露出コマンド遮断 (secret-guard) -----------------------------------
+
+_SECRET_PS_ALT = "pgrep -f <pattern> または ps -p <PID> -o pid=,etime=,stat="
+_SECRET_ENV_ALT = 'test -n "${VAR:-}" && echo set（値を出さず存在確認のみ）'
+_SECRET_HTTP_ALT = "curl -sS -o /dev/null -w '%{http_code}\\n' <URL>"
+_SECRET_LSOF_ALT = "lsof -nP -iTCP:<PORT> -sTCP:LISTEN（対象ポートに限定）"
+
+_SAFE_ENV_VARS = frozenset(
+    {"PATH", "HOME", "USER", "SHELL", "PWD", "LANG", "LC_ALL", "TERM", "TMPDIR"}
+)
+_PROC_SECRET_PATH = re.compile(r"(?:^|[=/])proc/[^/\s]+/(?:environ|cmdline)$")
+_FILE_READ_TOOLS = frozenset(
+    {
+        "cat",
+        "head",
+        "tail",
+        "less",
+        "more",
+        "strings",
+        "tr",
+        "od",
+        "xxd",
+        "hexdump",
+        "base64",
+        "cp",
+        "dd",
+        "sed",
+        "awk",
+        "gawk",
+        "mawk",
+        "nawk",
+        "nl",
+        "tac",
+        "rev",
+        "cut",
+        "sort",
+        "uniq",
+        "tee",
+    }
+)
+
+_PS_WITH_VALUE = frozenset(
+    {
+        "-p",
+        "-u",
+        "-U",
+        "-g",
+        "-G",
+        "-t",
+        "-s",
+        "-C",
+        "-n",
+        "-q",
+        "-o",
+        "-O",
+        "--pid",
+        "--ppid",
+        "--user",
+        "--User",
+        "--group",
+        "--Group",
+        "--tty",
+        "--sid",
+        "--format",
+        "--sort",
+        "--cols",
+        "--columns",
+        "--lines",
+        "--width",
+        "--quick-pid",
+    }
+)
+_PS_SHORT_VALUE_LETTERS = frozenset("pUgGtsCnqoO")
+_PS_DANGEROUS_COLS = frozenset({"args", "command", "cmd", "cmdline"})
+
+_PGREP_WITH_VALUE = frozenset(
+    {
+        "-d",
+        "-F",
+        "-g",
+        "-G",
+        "-P",
+        "-s",
+        "-t",
+        "-u",
+        "-U",
+        "-O",
+        "-A",
+        "--delimiter",
+        "--pidfile",
+        "--pgroup",
+        "--group",
+        "--parent",
+        "--session",
+        "--terminal",
+        "--euid",
+        "--uid",
+        "--older",
+    }
+)
+_PGREP_SHORT_VALUE_LETTERS = frozenset("dFgGPstuUOA")
+
+_CURL_SECRET_FLAGS = frozenset(
+    {
+        "-v",
+        "--verbose",
+        "-i",
+        "--include",
+        "-I",
+        "--head",
+        "-D",
+        "--dump-header",
+        "--trace",
+        "--trace-ascii",
+        "--trace-time",
+    }
+)
+
+_WGET_SHORT_WITH_VALUE = frozenset("OPtTUoaiBeQ")
+_WGET_WITH_VALUE = frozenset(
+    {
+        "-O",
+        "--output-document",
+        "-P",
+        "--directory-prefix",
+        "-t",
+        "--tries",
+        "-T",
+        "--timeout",
+        "-U",
+        "--user-agent",
+        "-o",
+        "--output-file",
+        "-a",
+        "--append-output",
+        "-i",
+        "--input-file",
+        "-B",
+        "--base",
+        "-e",
+        "--execute",
+        "-Q",
+        "--quota",
+        "--header",
+        "--method",
+        "--post-data",
+        "--post-file",
+        "--body-data",
+        "--body-file",
+    }
+)
+_WGET_SECRET_FLAGS = frozenset(
+    {"-d", "--debug", "-S", "--server-response", "--save-headers"}
+)
+
+
+def _deny_secret(what: str, alternative: str) -> Verdict:
+    return Verdict(
+        False,
+        f"secret-guard: {what}を実行前に止めました。プロセス引数・環境変数・HTTP ヘッダに秘密情報が含まれるおそれがあります。\n"
+        f"安全な代替: {alternative}",
+    )
+
+
+def _is_proc_secret_path(path: str) -> bool:
+    return bool(_PROC_SECRET_PATH.search(path))
+
+
+def _check_shell_var_dump(name: str, rest: list[Arg]) -> Verdict:
+    """export / declare / typeset の変数一覧・値表示呼び出しを遮断する（M-1/M-2）。"""
+    has_print = False
+    positional: list[Arg] = []
+    end_opts = False
+    for a in rest:
+        v = a.value
+        if not end_opts and v == "--":
+            end_opts = True
+            continue
+        if not end_opts and (
+            (v.startswith("-") and len(v) > 1)
+            or (name in ("declare", "typeset") and v.startswith("+") and len(v) > 1)
+        ):
+            if v.startswith("-") and not v.startswith("--") and "p" in v[1:]:
+                has_print = True
+            continue
+        positional.append(a)
+    if has_print or not positional:
+        return _deny_secret(f"{name} による環境変数・シェル変数の表示", _SECRET_ENV_ALT)
+    return ALLOW
+
+
+def _check_printenv(rest: list[Arg]) -> Verdict:
+    names: list[Arg] = []
+    end_opts = False
+    for a in rest:
+        v = a.value
+        if not end_opts and v == "--":
+            end_opts = True
+            continue
+        if not end_opts and v.startswith("-") and len(v) > 1:
+            continue
+        names.append(a)
+    if not names or any(not a.resolved or a.value not in _SAFE_ENV_VARS for a in names):
+        return _deny_secret("printenv による環境変数の表示", _SECRET_ENV_ALT)
+    return ALLOW
+
+
+def _ps_consume_format_opt(
+    ch: str, rem: str, rest: list[Arg], i: int, format_specs: list[str]
+) -> int:
+    if rem:
+        format_specs.append(rem)
+        return i + 1
+    if i + 1 < len(rest):
+        format_specs.append(rest[i + 1].value)
+        return i + 2
+    return i + 1
+
+
+def _ps_parse_cluster(
+    cluster: str,
+    rest: list[Arg],
+    i: int,
+    *,
+    is_posix: bool,
+    format_specs: list[str],
+    flags: set[str],
+) -> int:
+    val_letters = _PS_SHORT_VALUE_LETTERS if is_posix else frozenset("ptUG")
+    for j, ch in enumerate(cluster):
+        if ch in ("o", "O"):
+            if ch == "O":
+                flags.add("O")
+            return _ps_consume_format_opt(ch, cluster[j + 1 :], rest, i, format_specs)
+        if ch in val_letters:
+            return i + (1 if cluster[j + 1 :] else 2)
+        if is_posix and ch in ("e", "A"):
+            flags.add("posix_all")
+        elif not is_posix and ch == "e":
+            flags.add("env")
+        elif ch in ("f", "F", "l"):
+            flags.add("full")
+        elif ch == "w":
+            flags.add("wide")
+        elif ch in ("a", "u", "x"):
+            flags.add("bsd_all_user")
+    return i + 1
+
+
+def _check_ps(rest: list[Arg]) -> Verdict:
+    format_specs: list[str] = []
+    flags: set[str] = set()
+    i = 0
+    while i < len(rest):
+        v = rest[i].value
+        if v == "--":
+            break
+        if v.startswith("--"):
+            key, eq, val = v.partition("=")
+            if key == "--format":
+                i = _ps_consume_format_opt(
+                    "o", val if eq else "", rest, i, format_specs
+                )
+            elif key in _PS_WITH_VALUE:
+                i += 1 if eq else 2
+            else:
+                if key == "--full":
+                    flags.add("full")
+                elif key == "--everyone":
+                    flags.add("posix_all")
+                i += 1
+        elif v == "-u":
+            if i + 1 < len(rest) and not rest[i + 1].value.startswith("-"):
+                i += 2
+            else:
+                flags.add("bsd_all_user")
+                i += 1
+        elif v.startswith("-") and len(v) > 1:
+            i = _ps_parse_cluster(
+                v[1:], rest, i, is_posix=True, format_specs=format_specs, flags=flags
+            )
+        elif re.fullmatch(r"[A-Za-z]+", v):
+            i = _ps_parse_cluster(
+                v, rest, i, is_posix=False, format_specs=format_specs, flags=flags
+            )
+        else:
+            i += 1
+
+    cols = [
+        part.split("=", 1)[0].strip().lower()
+        for spec in format_specs
+        for part in re.split(r"[,\s]+", spec.strip())
+        if part
+    ]
+    if flags & {"env", "wide", "full", "O", "bsd_all_user"}:
+        return _deny_secret("ps によるプロセス引数・環境変数の表示", _SECRET_PS_ALT)
+    if any(c in _PS_DANGEROUS_COLS for c in cols):
+        return _deny_secret("ps によるプロセス引数列の表示", _SECRET_PS_ALT)
+    if "posix_all" in flags and not format_specs:
+        return _deny_secret("ps による全プロセス一覧の表示", _SECRET_PS_ALT)
+    return ALLOW
+
+
+def _check_pgrep(rest: list[Arg]) -> Verdict:
+    has_a = False
+    has_l = False
+    has_f = False
+    i = 0
+    while i < len(rest):
+        v = rest[i].value
+        if v == "--":
+            break
+        if v.startswith("--"):
+            key, eq, _ = v.partition("=")
+            if key == "--list-full":
+                has_a = True
+            elif key == "--list-name":
+                has_l = True
+            elif key == "--full":
+                has_f = True
+            elif key in _PGREP_WITH_VALUE and not eq:
+                i += 2
+                continue
+            i += 1
+            continue
+        if v.startswith("-") and len(v) > 1:
+            consumed = False
+            for j, ch in enumerate(v[1:]):
+                if ch in _PGREP_SHORT_VALUE_LETTERS:
+                    i += 1 if v[1 + j + 1 :] else 2
+                    consumed = True
+                    break
+                if ch == "a":
+                    has_a = True
+                elif ch == "l":
+                    has_l = True
+                elif ch == "f":
+                    has_f = True
+            if not consumed:
+                i += 1
+            continue
+        i += 1
+    if has_a or (has_l and has_f):
+        return _deny_secret("pgrep によるプロセス全引数の表示", _SECRET_PS_ALT)
+    return ALLOW
+
+
+def _check_lsof(rest: list[Arg]) -> Verdict:
+    """lsof は対象ポートに限定した -i 照会のみ許可し、無制限のオープンファイル一覧を遮断する。"""
+    has_port_filter = False
+    i = 0
+    while i < len(rest):
+        v = rest[i].value
+        if v == "--":
+            break
+        if v == "-i" and i + 1 < len(rest):
+            if ":" in rest[i + 1].value:
+                has_port_filter = True
+            i += 2
+            continue
+        if v.startswith("-i") and len(v) > 2 and ":" in v[2:]:
+            has_port_filter = True
+        i += 1
+    if not has_port_filter:
+        return _deny_secret("lsof によるオープンファイル一覧の表示", _SECRET_LSOF_ALT)
+    return ALLOW
+
+
+def _check_curl_secret(rest: list[Arg]) -> Verdict:
+    args = _split_short_flags(rest)
+    i = 0
+    while i < len(args):
+        v = args[i].value
+        if v == "--":
+            break
+        key, eq, _ = v.partition("=") if v.startswith("--") else (v, "", "")
+        if key in _CURL_SECRET_FLAGS:
+            return _deny_secret(
+                "curl による HTTP ヘッダ・詳細トレースの表示", _SECRET_HTTP_ALT
+            )
+        if key in _CURL_WITH_VALUE and not eq:
+            i += 2
+            continue
+        i += 1
+    return ALLOW
+
+
+def _check_wget_secret(rest: list[Arg]) -> Verdict:
+    i = 0
+    while i < len(rest):
+        v = rest[i].value
+        if v == "--":
+            break
+        if v.startswith("--"):
+            key, eq, _ = v.partition("=")
+            if key in _WGET_SECRET_FLAGS:
+                return _deny_secret(
+                    "wget による HTTP ヘッダ・デバッグ情報の表示", _SECRET_HTTP_ALT
+                )
+            if key in _WGET_WITH_VALUE and not eq:
+                i += 2
+                continue
+            i += 1
+            continue
+        if v.startswith("-") and len(v) > 1:
+            consumed = False
+            for j, ch in enumerate(v[1:]):
+                if f"-{ch}" in _WGET_SECRET_FLAGS:
+                    return _deny_secret(
+                        "wget による HTTP ヘッダ・デバッグ情報の表示", _SECRET_HTTP_ALT
+                    )
+                if ch in _WGET_SHORT_WITH_VALUE:
+                    i += 1 if v[1 + j + 1 :] else 2
+                    consumed = True
+                    break
+            if not consumed:
+                i += 1
+            continue
+        i += 1
+    return ALLOW
+
+
+def _check_set_secret(rest: list[Arg]) -> Verdict:
+    if not rest:
+        return _deny_secret("set による全変数の表示", _SECRET_ENV_ALT)
+    return ALLOW
+
+
+_SECRET_EXPOSURE_HANDLERS: dict[str, Callable[[list[Arg]], Verdict]] = {
+    "ps": _check_ps,
+    "pgrep": _check_pgrep,
+    "lsof": _check_lsof,
+    "printenv": _check_printenv,
+    "set": _check_set_secret,
+    "curl": _check_curl_secret,
+    "wget": _check_wget_secret,
+}
+
+
+def _decide_secret_exposure(name: str, rest: list[Arg]) -> Verdict:
+    """プロセス引数・環境変数・HTTP 認証ヘッダを露出させるコマンドを遮断する。"""
+    handler = _SECRET_EXPOSURE_HANDLERS.get(name)
+    if handler is not None:
+        return handler(rest)
+    if name in _FILE_READ_TOOLS:
+        for a in rest:
+            if _is_proc_secret_path(a.value):
+                return _deny_secret(
+                    "/proc 経由のプロセス環境変数・引数の読み取り",
+                    _SECRET_PS_ALT,
+                )
     return ALLOW
 
 

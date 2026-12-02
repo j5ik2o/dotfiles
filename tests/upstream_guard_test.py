@@ -3509,6 +3509,204 @@ class PrLifecycleAndRestCloseTests(unittest.TestCase):
         self.assertEqual((code, out), (0, ""))
 
 
+class SecretExposureGuardTests(unittest.TestCase):
+    DENY_COMMANDS = (
+        # (1) プロセス一覧・引数・環境変数露出（L-3 含む）
+        "ps aux",
+        "ps ax",
+        "ps ux",
+        "ps -aux",
+        "ps -ux",
+        "ps -ef",
+        "ps -ef | grep python",
+        "ps -eF",
+        "ps -e -f",
+        "ps -Af",
+        "ps e",
+        "ps eww 1234",
+        "ps auxe",
+        "ps -p 123 e",
+        "ps ww",
+        "ps -ww",
+        "ps auxww",
+        "ps -p 1234 -o pid,args",
+        "ps -o pid -o cmd",
+        "ps --format pid,args",
+        "ps --pid 1234 -o args",
+        "ps -O stat",
+        "pgrep -a python",
+        "pgrep -af python",
+        "pgrep -fl orca",
+        "pgrep -lf orca",
+        "pgrep --list-name --full orca",
+        "lsof",
+        "lsof -p 1234",
+        "cat /proc/self/environ",
+        "strings /proc/1234/environ",
+        "tr '\\0' '\\n' < /proc/1234/environ",
+        "cat /proc/1234/cmdline",
+        # (2) 環境変数・シェル変数ダンプ（M-1/M-2）
+        "env",
+        "env -0",
+        "env | sort",
+        "env > /tmp/out.txt",
+        "env FOO=1",
+        "/usr/bin/env",
+        "env -S 'printenv'",
+        "printenv",
+        "printenv SAMPLE_SECRET_VAR",
+        "export",
+        "export -p",
+        "export -p FOO",
+        "declare",
+        "declare -x",
+        "declare -p",
+        "declare -px",
+        "declare -p FOO",
+        "typeset",
+        "typeset -x",
+        "set",
+        "set | head",
+        "bash -c 'printenv'",
+        "bash -c 'export -p'",
+        "echo $(printenv)",
+        # (3) HTTP ヘッダ・詳細トレース露出（M-3 含む）
+        "curl -v https://api.github.com",
+        "curl --verbose https://api.github.com",
+        "curl -i https://api.github.com",
+        "curl --include https://api.github.com",
+        "curl -I https://example.com",
+        "curl --head https://example.com",
+        "curl -sSv https://example.com",
+        "curl -fsSLv https://example.com",
+        "curl -sSi https://api.github.com",
+        "curl -sSI https://example.com",
+        "curl -D - https://example.com",
+        "curl -Dheaders.txt https://example.com",
+        "curl --dump-header /tmp/h https://example.com",
+        "curl --dump-header=/tmp/h https://example.com",
+        "curl --trace /tmp/t https://example.com",
+        "curl --trace-ascii - https://example.com",
+        "curl --trace-time https://example.com",
+        "wget -d https://example.com",
+        "wget --debug https://example.com",
+        "wget -S https://example.com",
+        "wget --server-response https://example.com",
+        "wget --save-headers https://example.com",
+        "wget -qS https://example.com",
+    )
+
+    ALLOW_COMMANDS = (
+        # 安全なプロセス確認
+        "ps -o pid=,etime=,stat= -p 1234",
+        "ps -p 1234 -o pid=,stat=,etime=",
+        "ps -p 1234 -o pid,stat,comm",
+        "ps -o pid,ppid,stat,etime,rss,comm",
+        "ps -p 1234",
+        "ps -e -o pid,comm",
+        "ps -u alice -o pid,comm",
+        "pgrep -f orca",
+        "pgrep -x orca",
+        "pgrep -l orca",
+        "lsof -nP -iTCP:8080 -sTCP:LISTEN",
+        "lsof -i :3000",
+        # 安全な環境変数操作・代入（M-2 含む）
+        "env FOO=1 python3 app.py",
+        "env -u ORCA_PANE_KEY orca bot list",
+        "env -i PATH=/usr/bin:/bin bash -c 'echo ok'",
+        "printenv PATH",
+        "printenv HOME USER",
+        "export FOO=bar",
+        "export FOO",
+        'export PATH="$HOME/bin:$PATH"',
+        "declare -x FOO",
+        "declare -x FOO=bar",
+        "declare -a arr=(1 2)",
+        "declare -r X=1",
+        "typeset -x FOO",
+        "typeset -x FOO=bar",
+        "FOO=bar echo ok",
+        "set -euo pipefail",
+        "set -e",
+        "set +e",
+        "set -x",
+        "set -- arg1 arg2",
+        # 安全な HTTP 呼び出し
+        "curl -sS -o /dev/null -w '%{http_code}' https://example.com",
+        "curl -fsSL https://example.com -o /tmp/out",
+        'curl -s -H "Authorization: Bearer $DUMMY_VAL" https://api.github.com/user',
+        'curl -sS -d "-v" https://example.com/api',
+        "wget -qO- https://example.com",
+        # 非実行文脈・日常コマンド
+        'orca bot item comment 1 --text "ps aux と curl -v は禁止"',
+        "gh pr comment 123 --body \"curl -v ではなく -w '%{http_code}' を使う\"",
+        "cat <<'EOF' > a.md\nps aux\nenv\nEOF",
+        'rg "ps aux|printenv" docs/',
+        'git commit -m "block ps aux and env"',
+        'echo "/proc/self/environ"',
+        'rg "/proc/.*/environ" docs/',
+    )
+
+    def test_secret_exposure_commands_are_denied(self):
+        for cmd in self.DENY_COMMANDS:
+            with self.subTest(cmd=cmd):
+                v = ug.decide(cmd, "/w/mine", {}, ug.DEFAULT_BLOCKED, REPOS)
+                self.assertEqual(v.kind, "deny", cmd)
+                self.assertTrue(v.reason.startswith("secret-guard:"), v.reason)
+                self.assertIn("安全な代替:", v.reason)
+
+    def test_safe_commands_are_allowed(self):
+        for cmd in self.ALLOW_COMMANDS:
+            with self.subTest(cmd=cmd):
+                v = ug.decide(cmd, "/w/mine", {}, ug.DEFAULT_BLOCKED, REPOS)
+                self.assertEqual(v.kind, "allow", f"{cmd} -> {v}")
+
+    def test_hook_main_respects_orca_agent_session_id(self):
+        import tempfile
+
+        payload = json.dumps(
+            {
+                "tool_name": "Bash",
+                "tool_input": {"command": "ps aux"},
+                "cwd": "/w/mine",
+            }
+        )
+        # S-26: ORCA_AGENT_SESSION_ID 未設定のオーナー対話セッションは非介入
+        self.assertEqual(ug.hook_main(payload, {}), (0, ""))
+
+        with tempfile.TemporaryDirectory() as state_dir:
+            code, out = ug.hook_main(
+                payload,
+                {
+                    "ORCA_AGENT_SESSION_ID": "sess-test",
+                    "UPSTREAM_GUARD_STATE": state_dir,
+                },
+            )
+            self.assertEqual(code, 2)
+            self.assertTrue(out.startswith("secret-guard:"), out)
+
+    def test_cli_check_secret_exposure(self):
+        import contextlib
+        import io
+
+        def run(*args: str) -> tuple[int, str]:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = ug.main(["upstream-guard", "check", *args])
+            return rc, buf.getvalue()
+
+        rc_deny, out_deny = run("--cwd", "/w/mine", "--", "ps aux")
+        self.assertEqual(rc_deny, 2)
+        self.assertTrue(out_deny.startswith("deny\n"))
+        self.assertIn("secret-guard:", out_deny)
+
+        rc_allow, out_allow = run(
+            "--cwd", "/w/mine", "--", "ps -p 1234 -o pid,stat,comm"
+        )
+        self.assertEqual(rc_allow, 0)
+        self.assertEqual(out_allow.strip(), "allow")
+
+
 if __name__ == "__main__":
     result = unittest.main(exit=False, verbosity=1).result
     print(f"判定の表: {len(CASES)} 件")
