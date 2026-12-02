@@ -43,7 +43,7 @@ Pi の拡張は、終了コード 2（拒否）のときだけ bash を止め、
 宛先が禁止の一覧に当たるときに止める。
 
 - PR の状態変更とマージ: `gh pr merge`（`-R`、URL、作業ディレクトリの既定の宛先、`GH_REPO`、`--auto`、`--admin`）、`gh pr update-branch`、`gh pr ready`（`--undo` を含む）、`gh pr close`（`-c`/`--comment` を含む）、`--draft`/`-d` の無い `gh pr create`
-- GitHub の API での書き換え: `gh api` と `curl` などでの `pulls/N/merge`、`pulls/N` への `state=closed` 指定（`body` や `title` だけの更新は通す）、`merges`、`merge-upstream`、`git/refs` など `git/*`、`contents/*`、`releases`
+- GitHub の API での書き換え: `gh api` と `curl` などでの `pulls/N/merge`、`pulls/N` への `state=closed` 指定または中身を判定できない本文での PATCH（確認済みの `body` や `title` だけの更新は通す）、`merges`、`merge-upstream`、`git/refs` など `git/*`、`contents/*`、`releases`
 - GraphQL の `enablePullRequestAutoMerge`、`mergePullRequest`、`enqueuePullRequest`、`markPullRequestReadyForReview`、`convertPullRequestToDraft`、`closePullRequest` など。GraphQL はノード ID で宛先を指すため宛先を決められないものとして扱い、クエリ・変数・読めるファイルなどに禁止の宛先の語があれば止め、無ければ警告して通す（下の「宛先を判定できないとき」）
 - push: `git push`（remote 名、URL、`git@github.com:owner/repo`、`-C`、`--git-dir`、`GIT_DIR`、fetch と push の URL のどちらか、git のエイリアス）、`git send-pack`、`git subtree push`
 - `gh repo sync <宛先>`、`gh release create/edit/delete/upload`、`gh repo delete/rename/archive`

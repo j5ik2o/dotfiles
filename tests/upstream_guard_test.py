@@ -200,10 +200,17 @@ CASES: list[tuple[str, str, str | None, dict[str, str]]] = [
     (D, "gh pr close 2101 -R nrslib/takt", "/w/mine", {}),
     (D, 'gh pr close -c "closing" https://github.com/nrslib/takt/pull/2101', "/w/mine", {}),
     (D, 'gh pr close --comment "msg" -d 2101 -Rnrslib/takt', "/w/mine", {}),
+    (D, "gh pr close -dR nrslib/takt 2101", "/w/mine", {}),
+    (D, 'gh pr close -dc "closing" https://github.com/nrslib/takt/pull/2101', "/w/mine", {}),
     (D, "gh pr close 2101", "/w/clone", {}),
     (D, "git -C /w/clone push origin HEAD", "/w/mine", {}),
     (D, 'gh pr create -R nrslib/takt --title "t" --body "b"', "/w/mine", {}),
+    (D, "gh pr create -fR nrslib/takt", "/w/mine", {}),
+    (D, "gh pr create -fRnrslib/takt", "/w/mine", {}),
+    (D, "gh pr create -fd=false -R nrslib/takt", "/w/mine", {}),
     (D, 'gh pr create --draft=false -R nrslib/takt --title "t" --body "b"', "/w/mine", {}),
+    (D, 'gh pr create -R nrslib/takt --draft=true -d=false --title "t" --body "b"', "/w/mine", {}),
+    (D, 'gh pr create -R nrslib/takt -d --draft=false --title "t" --body "b"', "/w/mine", {}),
     (D, 'gh pr create --title "t" --body "b"', "/w/clone", {}),
     (D, 'GH_REPO=nrslib/takt gh pr create --title "t" --body "b"', "/w/mine", {}),
     (A, "gh pr merge 12", "/w/takt", {}),  # set-default が origin（j5ik2o/takt）
@@ -218,6 +225,10 @@ CASES: list[tuple[str, str, str | None, dict[str, str]]] = [
     (A, "gh pr create -R nrslib/takt --draft --title t --body b", "/w/takt", {}),
     (A, "gh pr create -d -R nrslib/takt --title t --body b", "/w/mine", {}),
     (A, "gh pr create -f -d -R nrslib/takt", "/w/mine", {}),
+    (A, "gh pr create -fd -R nrslib/takt", "/w/mine", {}),
+    (A, 'gh pr create -R nrslib/takt -d=true --title "t" --body "b"', "/w/mine", {}),
+    (A, 'gh pr create -R nrslib/takt --draft=false -d=true --title "t" --body "b"', "/w/mine", {}),
+    (A, 'gh pr create -R nrslib/takt --draft=false -d --title "t" --body "b"', "/w/mine", {}),
     (A, 'gh pr create -R j5ik2o/takt --title "t" --body "b"', "/w/mine", {}),
     (A, 'gh pr create --title "t" --body "b"', "/w/takt", {}),
     (A, "gh pr comment 12 -R nrslib/takt --body 'thanks'", "/w/mine", {}),
@@ -255,6 +266,25 @@ CASES: list[tuple[str, str, str | None, dict[str, str]]] = [
         "/w/mine",
         {},
     ),
+    (
+        D,
+        'printf \'%s\' \'{"state":"closed"}\' | gh api -X PATCH repos/nrslib/takt/pulls/1 --input -',
+        "/w/mine",
+        {},
+    ),
+    (
+        D,
+        "gh api -X PATCH repos/nrslib/takt/pulls/1 -F state=@/tmp/unreadable-state.txt",
+        "/w/mine",
+        {},
+    ),
+    (
+        D,
+        "gh api -X PATCH repos/nrslib/takt/pulls/1 --input /tmp/unreadable.json",
+        "/w/mine",
+        {},
+    ),
+    (D, 'gh api -X PATCH repos/nrslib/takt/pulls/1 -f "$FIELD"', "/w/mine", {}),
     (D, "gh api -X PATCH repos/nrslib/takt/pulls/$PR -f state=closed", "/w/mine", {}),
     (
         D,
@@ -263,8 +293,32 @@ CASES: list[tuple[str, str, str | None, dict[str, str]]] = [
         {},
     ),
     (
+        D,
+        'BODY=$(cat payload.json); curl -X PATCH https://api.github.com/repos/nrslib/takt/pulls/1 --data-binary "$BODY"',
+        "/w/mine",
+        {},
+    ),
+    (
+        D,
+        "curl -X PATCH https://api.github.com/repos/nrslib/takt/pulls/1 -d @/tmp/unreadable.json",
+        "/w/mine",
+        {},
+    ),
+    (
+        D,
+        'printf \'{"state":"closed"}\' | curl -X PATCH https://api.github.com/repos/nrslib/takt/pulls/1 --data-binary @-',
+        "/w/mine",
+        {},
+    ),
+    (
         A,
         'gh api -X PATCH repos/nrslib/takt/pulls/2101 -f body="updated draft"',
+        "/w/mine",
+        {},
+    ),
+    (
+        A,
+        'gh api -X PATCH repos/nrslib/takt/pulls/2101 -f body="$BODY" -f title="$TITLE"',
         "/w/mine",
         {},
     ),
@@ -281,6 +335,18 @@ CASES: list[tuple[str, str, str | None, dict[str, str]]] = [
         {},
     ),
     (A, "gh api -X PATCH repos/j5ik2o/takt/pulls/2101 -f state=closed", "/w/mine", {}),
+    (
+        A,
+        'printf \'%s\' \'{"state":"closed"}\' | gh api -X PATCH repos/j5ik2o/takt/pulls/1 --input -',
+        "/w/mine",
+        {},
+    ),
+    (
+        A,
+        'BODY=$(cat payload.json); curl -X PATCH https://api.github.com/repos/j5ik2o/takt/pulls/1 --data-binary "$BODY"',
+        "/w/mine",
+        {},
+    ),
     (
         A,
         'curl -X PATCH https://api.github.com/repos/nrslib/takt/pulls/2101 -d \'{"body":"updated"}\'',
@@ -3337,6 +3403,26 @@ class PrLifecycleAndRestCloseTests(unittest.TestCase):
             files={"/tmp/body.json": '{"body": "mentions \\"state\\": \\"closed\\""}'},
         )
         self.assertEqual(v_body.kind, "allow")
+
+        v_curl_body = ug.decide(
+            "curl -X PATCH https://api.github.com/repos/nrslib/takt/pulls/2101 -d @/tmp/body.json",
+            "/w/mine",
+            {},
+            ug.DEFAULT_BLOCKED,
+            REPOS,
+            files={"/tmp/body.json": '{"body": "updated draft"}'},
+        )
+        self.assertEqual(v_curl_body.kind, "allow")
+
+        v_curl_close = ug.decide(
+            "curl -X PATCH https://api.github.com/repos/nrslib/takt/pulls/2101 -d @/tmp/close.json",
+            "/w/mine",
+            {},
+            ug.DEFAULT_BLOCKED,
+            REPOS,
+            files={"/tmp/close.json": '{"state": "closed"}'},
+        )
+        self.assertEqual(v_curl_close.kind, "deny")
 
     def test_empty_cwd_estimated_deny_for_pr_close_and_ready(self):
         where = ug.Where(cwd=None, hints=("/w/clone",), source="none")
