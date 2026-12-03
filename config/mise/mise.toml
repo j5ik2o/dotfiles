@@ -38,6 +38,9 @@ agy = "1.5.21"
 ] }
 "npm:@openai/codex" = "0.172.0"
 "npm:@moonshot-ai/kimi-code" = "2.7.3"
+# Lean 4 は mise のレジストリに無いため GitHub のリリースから取る。`# pin` は付けない。
+# mise upgrade --bump は 4.35.0 → 4.36.0 の書き戻しまで通ることを 2026-12-03 に確認した。
+"github:leanprover/lean4" = "4.36.0"
 # takt: pin ではない。フレッシュインストール時の依存解決が pi と同じ provenance 欠落
 # バージョンに当たるため、検証済みの除外だけ共有する(2026-08-16 17:24 UTC 以降は不要)
 "npm:takt" = { version = "0.77.0", trust_policy_excludes = ["@smithy/core@3.33.0", "@smithy/node-http-handler@4.11.0"] }
