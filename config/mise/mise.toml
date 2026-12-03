@@ -62,3 +62,8 @@ agy = "1.5.21"
 "npm:npm-check-updates" = "23.1.1"
 "npm:@github/copilot" = "1.0.115"
 "npm:@owloops/claude-powerline" = "1.33.0"
+# trivy: 短縮名 trivy は aqua になるが、aqua の cosign が tuf-repo-cdn.sigstore.dev への
+# 接続で "bad protocol version" になり 0.77.0 が入らないため github を使う
+"github:aquasecurity/trivy" = "0.77.0"
+# prowler: PyPI 版の requires-python が 3.14 未満なので、このツール専用に 3.13 を付ける
+"pypi:prowler" = { version = "5.53.0", python = "3.13" }
