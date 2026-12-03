@@ -46,6 +46,13 @@ agy = "1.5.21"
 # この版をプロジェクトの lean-toolchain に合わせるのは利用者の仕事で、自動では切り替わらない
 # (2026-12-03 に v4.20.0 指定でも 4.36.0 が動くことを確認)。
 "github:leanprover/lean4" = { version = "4.36.0", filter_bins = ["lean", "lake", "leanmake", "leanc"] }
+# Aeneas: リリースに pin 済みの Charon (c15e066) が同梱され、Charon を別ツールにはしない。
+# Lean は v4.36.0 で mise の github:leanprover/lean4 と一致する。
+# Charon の dylib は rustup の nightly-2026-11-25 (rustc-dev, llvm-tools, rust-src, miri) を
+# rustup run で見せる想定。rustup 自体はこの変更では入れない。
+# タグは prerelease なので prerelease = true が要る。資産の自動選択が lean-build-aeneas- を
+# 掴まないよう、先頭を ^aeneas- に固定する。アーカイブ直下に実行ファイルがある。
+"github:AeneasVerif/aeneas" = { version = "nightly-2026.12.03-bdd300b", prerelease = true, matching_regex = "^aeneas-", filter_bins = ["aeneas", "charon", "charon-driver"] } # pin Aeneas と同梱 Charon と Lean 4.36.0 をセットで動かすため
 # takt: pin ではない。フレッシュインストール時の依存解決が pi と同じ provenance 欠落
 # バージョンに当たるため、検証済みの除外だけ共有する(2026-08-16 17:24 UTC 以降は不要)
 "npm:takt" = { version = "0.77.0", trust_policy_excludes = ["@smithy/core@3.33.0", "@smithy/node-http-handler@4.11.0"] }
