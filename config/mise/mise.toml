@@ -38,6 +38,14 @@ agy = "1.5.21"
 ] }
 "npm:@openai/codex" = "0.172.0"
 "npm:@moonshot-ai/kimi-code" = "2.7.3"
+# Lean 4 は mise のレジストリに無いため GitHub のリリースから取る。`# pin` は付けない。
+# mise upgrade --bump は 4.35.0 → 4.36.0 の書き戻しまで通ることを 2026-12-03 に確認した。
+# リリースの bin には clang や llvm-ar も入っており、そのままだと mise の shim が
+# /usr/bin の同名コマンドを隠して起動に失敗する。filter_bins で Lean の道具だけを出す。
+# mise の lean / lake は Nix の elan より前に PATH に来るため、elan は版を選ばなくなる。
+# この版をプロジェクトの lean-toolchain に合わせるのは利用者の仕事で、自動では切り替わらない
+# (2026-12-03 に v4.20.0 指定でも 4.36.0 が動くことを確認)。
+"github:leanprover/lean4" = { version = "4.36.0", filter_bins = ["lean", "lake", "leanmake", "leanc"] }
 # takt: pin ではない。フレッシュインストール時の依存解決が pi と同じ provenance 欠落
 # バージョンに当たるため、検証済みの除外だけ共有する(2026-08-16 17:24 UTC 以降は不要)
 "npm:takt" = { version = "0.77.0", trust_policy_excludes = ["@smithy/core@3.33.0", "@smithy/node-http-handler@4.11.0"] }
