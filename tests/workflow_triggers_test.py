@@ -3,8 +3,9 @@
 
 issue_comment は既定のブランチで走るので、購読すると main に run ができる。
 pull_request_review_comment は、スレッドへの返信1件で pull_request_review と2本目の run を作る。
-ボットの本文の無いレビュー（スレッドへの返信）ではジョブを作らない。
-直す前の定義を負の対照として再生する。PyYAML は使わない（CI の python3 に無いことがある）。
+ボットの本文の無いレビューも評価する。スレッドへの返信か、本文を省いて新しい指摘を付けた
+レビューかは、イベントの中身では区別できない（ペイロードが同じ）。
+直す前の定義と、本文の無いボットのレビューを飛ばす if を、負の対照として再生する。PyYAML は使わない（CI の python3 に無いことがある）。
 """
 
 from __future__ import annotations
@@ -65,6 +66,13 @@ jobs:
       required_context: Check unresolved comments
       ci_ref: v1
 """
+
+# ボットの本文の無いレビューを飛ばす if（ideo-plus/fraktor-rs#1381 の形）。マージキューの
+# 無いリポジトリでは、本文を省いた新しい指摘のレビューを取りこぼす。
+SKIP_BOT_NO_BODY_IF = (
+    "${{ !(github.event.sender.type == 'Bot' && github.event_name == 'pull_request_review'"
+    " && github.event.action == 'submitted' && !github.event.review.body) }}"
+)
 
 TOKEN = re.compile(
     r"\s*(?:(?P<str>'(?:[^']|'')*')|(?P<op>&&|\|\||==|!=|[!().])|(?P<name>[A-Za-z_][A-Za-z0-9_-]*))"
@@ -233,12 +241,17 @@ EVENTS: list[tuple[str, tuple[str, dict], Outcome]] = [
     (
         "ボットのスレッドへの返信",
         review("submitted", "coderabbitai[bot]", None),
-        "skipped",
+        "evaluated",
+    ),
+    (
+        "ボットの本文を省いた新しい指摘のレビュー",
+        review("submitted", "coderabbitai[bot]", None),
+        "evaluated",
     ),
     (
         "ボットの本文が空のレビュー",
         review("submitted", "coderabbitai[bot]", ""),
-        "skipped",
+        "evaluated",
     ),
     (
         "ボットのスレッドへの返信のコメント",
@@ -304,7 +317,7 @@ def violations(triggers: set[str], job_if: str) -> list[str]:
 
 
 class ReviewThreadResolutionTriggers(unittest.TestCase):
-    def test_runs_only_from_pr_events_and_skips_bot_replies(self):
+    def test_runs_only_from_pr_events_and_evaluates_every_review(self):
         triggers, job_if = read_definition(WORKFLOW.read_text(encoding="utf-8"))
         self.assertEqual(violations(triggers, job_if), [])
 
@@ -315,13 +328,22 @@ class ReviewThreadResolutionTriggers(unittest.TestCase):
                 "人の push: no run（期待は evaluated）",
                 "ボットの push: no run（期待は evaluated）",
                 "PR を開く: no run（期待は evaluated）",
-                "ボットのスレッドへの返信: evaluated（期待は skipped）",
-                "ボットの本文が空のレビュー: evaluated（期待は skipped）",
                 "ボットのスレッドへの返信のコメント: evaluated（期待は no run）",
                 "人のスレッドへの返信のコメント: evaluated（期待は no run）",
                 "人のトップレベルの対応済み: evaluated（期待は no run）",
                 "CodeRabbit の要約の編集: evaluated（期待は no run）",
                 "Codex のトップレベルのコメント: evaluated（期待は no run）",
+            ],
+        )
+
+    def test_skipping_bot_reviews_with_no_body_misses_new_threads(self):
+        triggers, _ = read_definition(WORKFLOW.read_text(encoding="utf-8"))
+        self.assertEqual(
+            violations(triggers, SKIP_BOT_NO_BODY_IF),
+            [
+                "ボットのスレッドへの返信: skipped（期待は evaluated）",
+                "ボットの本文を省いた新しい指摘のレビュー: skipped（期待は evaluated）",
+                "ボットの本文が空のレビュー: skipped（期待は evaluated）",
             ],
         )
 

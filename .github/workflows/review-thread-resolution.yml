@@ -30,12 +30,10 @@ on:
         type: boolean
 
 jobs:
+  # ボットの本文の無いレビューも評価する（if で飛ばさない）。既存スレッドへの返信か、
+  # 本文を省いて新しい指摘を付けたレビューかは、イベントの中身では区別できない。
+  # マージキューが無く、飛ばした分を後で評価し直す run も無い。
   refresh:
-    # ボットの本文の無いレビューは既存スレッドへの返信なので、ジョブを作らない。
-    # 返信はスレッドの解決の状態を変えず、要約の本文も持たないので、判定は変わらない。
-    if: >-
-      ${{ !(github.event.sender.type == 'Bot' && github.event_name == 'pull_request_review'
-        && github.event.action == 'submitted' && !github.event.review.body) }}
     uses: j5ik2o/ci/.github/workflows/review-thread-resolution.yml@v1
     permissions:
       contents: read
