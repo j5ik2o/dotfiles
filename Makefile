@@ -204,6 +204,7 @@ test-activation:
 	bash tests/publish-update-pr-test.sh
 	bash tests/sync-upstream-versions-test.sh
 	python3 tests/upstream_guard_test.py
+	python3 tests/workflow_triggers_test.py
 	bash tests/upstream-guard-refresh-test.sh
 
 # Pi の拡張は Node の型の除去だけで読める（import type しか持たない）。
