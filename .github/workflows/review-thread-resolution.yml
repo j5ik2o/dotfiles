@@ -1,12 +1,20 @@
 name: Review Thread Resolution
 
 on:
+  # 新しい head にも必須の status を付ける。issue_comment を外すまでは、
+  # ボットの要約の編集で起きる main 上の run がこれを担っていた。
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  # スレッドへの返信は、1件でも pull_request_review の submitted として届く。
+  # pull_request_review_comment は同じ返信で2本目の run を作るだけなので購読しない。
   pull_request_review:
     types: [submitted, edited, dismissed]
-  pull_request_review_comment:
-    types: [created, edited, deleted]
-  issue_comment:
-    types: [created, edited, deleted]
+  # issue_comment は購読しない。既定のブランチで走るので、ボットの要約の編集の
+  # たびに main で run ができていた。トップレベルの要約への「対応済み：」は
+  # `gh pr review <N> --comment` で書けば pull_request_review で評価される。
+  # トップレベルのコメントで書いたときは
+  # `gh workflow run review-thread-resolution.yml -f pr_number=<N>` で評価する。
   schedule:
     - cron: "17 18 * * *"
   workflow_dispatch:
@@ -22,6 +30,9 @@ on:
         type: boolean
 
 jobs:
+  # ボットの本文の無いレビューも評価する（if で飛ばさない）。既存スレッドへの返信か、
+  # 本文を省いて新しい指摘を付けたレビューかは、イベントの中身では区別できない。
+  # マージキューが無く、飛ばした分を後で評価し直す run も無い。
   refresh:
     uses: j5ik2o/ci/.github/workflows/review-thread-resolution.yml@v1
     permissions:
