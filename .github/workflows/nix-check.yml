@@ -16,115 +16,151 @@ permissions:
   id-token: write
 
 jobs:
+  # 検査するのは GitHub が作る refs/pull/N/merge ではなく、現在の base ブランチの
+  # 先端と現在の head をランナー内で合わせた試験マージ。GitHub の試験マージが
+  # 古いままのときはローカルで作り、bundle にして後続ジョブへ渡す。
   pr-test-merge:
     if: github.event_name == 'pull_request'
     permissions:
       contents: read
+      pull-requests: read
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      sha: ${{ steps.resolve.outputs.sha }}
-      base-sha: ${{ steps.resolve.outputs.base-sha }}
+      checkout-ref: ${{ steps.resolve.outputs.checkout_ref }}
+      test-merge: ${{ steps.resolve.outputs.test_merge }}
+      bundle: ${{ steps.resolve.outputs.bundle_name }}
     steps:
-      - name: Resolve and verify the PR test merge
-        id: resolve
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      # この workflow を定義するリビジョンから script とテストを読む。
+      # script を持つ前の PR ブランチはこれを持たないため、workflow_sha から読む。
+      - name: Checkout the workflow revision
+        uses: actions/checkout@v4
         with:
-          script: |
-            const { number, base, head } = context.payload.pull_request ?? {};
-            const isSha = (value) => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
-            if (!Number.isSafeInteger(number) || number < 1 || !base?.ref || !isSha(head?.sha)) {
-              return core.setFailed('Missing PR number, base ref or head SHA');
-            }
-            core.info(`Event PR parents: ${base.ref}@${base.sha} ${head.sha}`);
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+          persist-credentials: false
 
-            const readPull = async () => (await github.rest.pulls.get({
-              ...context.repo,
-              pull_number: number,
-            })).data;
-            const matchesEvent = (pull) => pull.base?.ref === base.ref && pull.head?.sha === head.sha;
+      - name: Test the test merge resolution
+        run: node --test tests/nix-check-pr-test-merge-test.mjs
 
-            // Reading the PR requests a refresh of the test merge when its refs have changed.
-            for (let attempt = 1; attempt <= 6; attempt++) {
-              if (!matchesEvent(await readPull())) {
-                return core.setFailed('PR head or base ref changed since this event');
-              }
-              try {
-                const { data: ref } = await github.rest.git.getRef({
-                  ...context.repo,
-                  ref: `pull/${number}/merge`,
-                });
-                if (ref.object?.type === 'commit' && isSha(ref.object.sha)) {
-                  const { data: merge } = await github.rest.git.getCommit({
-                    ...context.repo,
-                    commit_sha: ref.object.sha,
-                  });
-                  const parents = merge.parents?.map((parent) => parent.sha) ?? [];
-                  core.info(`Merge candidate: ${merge.sha} (${parents.join(' ')})`);
-                  if (merge.sha === ref.object.sha && parents.length === 2 &&
-                      parents[1] === head.sha) {
-                    const pull = await readPull();
-                    if (!matchesEvent(pull)) {
-                      return core.setFailed('PR head or base ref changed since this event');
-                    }
-                    // The event and PR response can both carry an older base SHA.
-                    const { data: tip } = await github.rest.git.getRef({
-                      ...context.repo,
-                      ref: `heads/${pull.base.ref}`,
-                    });
-                    const baseSha = tip.object?.sha;
-                    core.info(`Current PR parents: ${pull.base.ref}@${baseSha} ${pull.head.sha}`);
-                    if (tip.object?.type === 'commit' && isSha(baseSha) && parents[0] === baseSha) {
-                      core.setOutput('base-sha', baseSha);
-                      return core.setOutput('sha', merge.sha);
-                    }
-                  }
-                }
-              } catch (error) {
-                if (![404, 409, 422].includes(error.status)) throw error;
-                core.info(`Merge ref unavailable (HTTP ${error.status})`);
-              }
-              if (attempt < 6) await new Promise((resolve) => setTimeout(resolve, 5000));
-            }
-            core.setFailed('No test merge matched the current base and head SHAs');
+      # イベントの base SHA ではなく、現在の base 先端と PR head を照合する。
+      - name: Resolve the PR's test merge
+        id: resolve
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/pr-test-merge.sh
+
+      - name: Upload the locally built test merge
+        if: ${{ steps.resolve.outputs.bundle_name != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.resolve.outputs.bundle_name }}
+          path: ${{ runner.temp }}/pr-test-merge.bundle
+          if-no-files-found: error
+          # 失効したら、このジョブが bundle を作り直すよう再実行する。
+          retention-days: 1
 
   # 検証するのはこれから入る 1 件だけで、過去のコミットは対象にしない。
   commit-subject:
     needs: pr-test-merge
-    if: ${{ needs.pr-test-merge.outputs.sha != '' }}
+    if: ${{ needs.pr-test-merge.outputs.checkout-ref != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       # 1 コミットの PR ではコミットの主題が入るので、その履歴も要る。
-      - name: Checkout the verified test merge
+      - name: Checkout the resolved revision
         uses: actions/checkout@v4
         with:
-          ref: ${{ needs.pr-test-merge.outputs.sha }}
+          ref: ${{ needs.pr-test-merge.outputs.checkout-ref }}
           fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download the locally built test merge
+        if: ${{ needs.pr-test-merge.outputs.bundle != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.pr-test-merge.outputs.bundle }}
+          path: ${{ runner.temp }}/pr-test-merge
+
+      - name: Verify the checked out test merge
+        shell: bash
+        env:
+          TEST_MERGE: ${{ needs.pr-test-merge.outputs.test-merge }}
+          BUNDLE: ${{ needs.pr-test-merge.outputs.bundle }}
+        run: |
+          if [[ -n "$BUNDLE" ]]; then
+            git fetch --quiet --no-tags "$RUNNER_TEMP/pr-test-merge/pr-test-merge.bundle" refs/pr-ci/merge
+            git checkout --quiet --detach FETCH_HEAD
+          fi
+          # 浅い checkout では %P が空になる。コミットオブジェクトは両親を保つ。
+          actual="$(git rev-parse HEAD)$(git cat-file commit HEAD | awk '!NF { exit } $1 == "parent" { printf " %s", $2 }')"
+          printf 'Checked out test merge (SHA, base, head): %s\n' "$actual"
+          if [[ -z "$TEST_MERGE" || "$actual" != "$TEST_MERGE" ]]; then
+            printf '::error::Expected test merge %s\n' "${TEST_MERGE:-missing}"
+            exit 1
+          fi
 
       - name: Show checkout SHA and parents
         run: git show --no-patch --format='%H %P' HEAD
 
+      - name: Read the test merge base and head
+        id: parents
+        shell: bash
+        env:
+          TEST_MERGE: ${{ needs.pr-test-merge.outputs.test-merge }}
+        run: |
+          read -r _ base head <<< "$TEST_MERGE"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+
       - name: Check the PR title and the single commit subject
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_BASE_REF: ${{ github.base_ref == 'main' && needs.pr-test-merge.outputs.base-sha || 'origin/main' }}
-          PR_HEAD_REF: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_REF: ${{ steps.parents.outputs.base }}
+          PR_HEAD_REF: ${{ steps.parents.outputs.head }}
         run: make commit-subject-check-pr
 
   flake-check:
     needs: pr-test-merge
     if: >-
       ${{ !cancelled() && (github.event_name == 'push' ||
-      (needs.pr-test-merge.result == 'success' && needs.pr-test-merge.outputs.sha != '')) }}
+      (needs.pr-test-merge.result == 'success' && needs.pr-test-merge.outputs.checkout-ref != '')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          ref: ${{ needs.pr-test-merge.outputs.sha || github.sha }}
-          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+          ref: ${{ github.event_name == 'pull_request' && needs.pr-test-merge.outputs.checkout-ref || github.sha }}
+          fetch-depth: ${{ github.event_name == 'pull_request' && needs.pr-test-merge.outputs.bundle != '' && 0 || 1 }}
+          persist-credentials: false
+
+      - name: Download the locally built test merge
+        if: ${{ github.event_name == 'pull_request' && needs.pr-test-merge.outputs.bundle != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.pr-test-merge.outputs.bundle }}
+          path: ${{ runner.temp }}/pr-test-merge
+
+      - name: Verify the checked out test merge
+        if: ${{ github.event_name == 'pull_request' }}
+        shell: bash
+        env:
+          TEST_MERGE: ${{ needs.pr-test-merge.outputs.test-merge }}
+          BUNDLE: ${{ needs.pr-test-merge.outputs.bundle }}
+        run: |
+          if [[ -n "$BUNDLE" ]]; then
+            git fetch --quiet --no-tags "$RUNNER_TEMP/pr-test-merge/pr-test-merge.bundle" refs/pr-ci/merge
+            git checkout --quiet --detach FETCH_HEAD
+          fi
+          actual="$(git rev-parse HEAD)$(git cat-file commit HEAD | awk '!NF { exit } $1 == "parent" { printf " %s", $2 }')"
+          printf 'Checked out test merge (SHA, base, head): %s\n' "$actual"
+          if [[ -z "$TEST_MERGE" || "$actual" != "$TEST_MERGE" ]]; then
+            printf '::error::Expected test merge %s\n' "${TEST_MERGE:-missing}"
+            exit 1
+          fi
 
       - name: Show checkout SHA and parents
         if: github.event_name == 'pull_request'
@@ -176,9 +212,6 @@ jobs:
       # PATH の Node が config/mise/mise.toml の版と一致することをログと終了コードで示す。
       - name: Show node version
         run: bash scripts/nix-check-assert-node-version.sh
-
-      - name: Test the PR test merge resolver
-        run: node --test tests/nix-check-pr-test-merge-test.mjs
 
       # Pi の拡張は Node の型の除去だけで読める（import type しか持たない）。
       # ローカルの `make done` と同じコマンドで回す。
