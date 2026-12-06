@@ -134,7 +134,9 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event_name == 'pull_request' && needs.pr-test-merge.outputs.checkout-ref || github.sha }}
-          fetch-depth: ${{ github.event_name == 'pull_request' && needs.pr-test-merge.outputs.bundle != '' && 0 || 1 }}
+          # ローカルで作った試験マージの bundle は base の履歴を必要とする。
+          # 数値の 0 は式言語で偽になるので、文字列 '0'/'1' で書く。
+          fetch-depth: ${{ github.event_name == 'pull_request' && needs.pr-test-merge.outputs.bundle != '' && '0' || '1' }}
           persist-credentials: false
 
       - name: Download the locally built test merge
