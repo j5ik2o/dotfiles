@@ -1,10 +1,10 @@
 # aislop のチェック
 
 aislop の検査ロジックはこのリポジトリに持たない。j5ik2o/ci の `aislop/` に置く正本
-（`check-aislop.mjs` と `check-aislop.test.mjs`）を、タグ `aislop-check-v6` に版固定して参照する。
+（`check-aislop.mjs` と `check-aislop.test.mjs`）を、タグ `aislop-check-v12` に版固定して参照する。
 検査は `make done` と CI（`.github/workflows/nix-check.yml`）に組み込み済みで、他のゲートと同じ扱いで合否を決める。
 
-このドキュメントは、aislop 0.22.2 の固定、受け入れ一覧 `scripts/aislop-accepted.json`（v2 形式）と
+このドキュメントは、aislop 0.24.0 の固定、受け入れ一覧 `scripts/aislop-accepted.json`（v2 形式）と
 初回 scan の指摘の切り分け、ruff と knip の要否の結論を記録する。
 
 ## 仕組み
@@ -12,7 +12,7 @@ aislop の検査ロジックはこのリポジトリに持たない。j5ik2o/ci 
 - `scripts/aislop-check-bootstrap.mjs` は j5ik2o/ci の `aislop/bootstrap.mjs` の無編集の写しである。
   検査本体（`check-aislop.mjs`）はリポジトリに置かない。
 - `scripts/aislop-check-pin.json` が、正本の取得を SHA-256 で固定する。
-  `ref` はタグ `aislop-check-v6`、`files` はそのタグでの `check-aislop.mjs`・
+  `ref` はタグ `aislop-check-v12`、`files` はそのタグでの `check-aislop.mjs`・
   `check-aislop.test.mjs`・`bootstrap.mjs` の SHA-256 である。取得したファイルがハッシュと一致しなければ、
   検査は失敗し、取得したファイルは検査に使わない。取得したファイルは利用者キャッシュ
   （既定 `~/.cache/aislop-check/<ref>/`、`XDG_CACHE_HOME` があればその配下、`AISLOP_CHECK_CACHE_DIR`
@@ -20,7 +20,7 @@ aislop の検査ロジックはこのリポジトリに持たない。j5ik2o/ci 
   リポジトリの外に置くのは、`npm ci` が `node_modules` を消すたびに検証済みキャッシュまで失わないようにするためで、
   あわせて取得した正本ファイルが aislop のスキャン対象に入らないようにするためでもある。
   解決後の置き場所がリポジトリの中になる場合は、書き込みの前に理由を出して失敗する。
-- `package.json` の `devDependencies` に `aislop` を `0.22.2` で固定している。範囲指定はしない。
+- `package.json` の `devDependencies` に `aislop` を `0.24.0` で固定している。範囲指定はしない。
   `package-lock.json` を追跡し、`npm ci` で依存を揃える。
 - `package.json` の `check:aislop` は `nix develop --command node scripts/aislop-check-bootstrap.mjs check`、
   `test:aislop` は `node scripts/aislop-check-bootstrap.mjs test` である。
@@ -52,8 +52,7 @@ aislop の検査ロジックはこのリポジトリに持たない。j5ik2o/ci 
 `line` は照合に使わないので、行番号がずれても件数が同じなら受け入れ済みのままである。
 
 `engines` は scan の結果に実測で現れる `ai-slop` / `code-quality` / `format` / `lint` / `security` を挙げる。
-`missingToolsAllowed` には、`npm ci` では導入されず欠落してよい道具の理由を書く（現在は `ruff`。
-devShell の採用環境では導入されるが、devShell を使わずに直接起動した場合の欠落を許す）。
+`missingToolsAllowed` には、欠落を許す道具の理由を書く。aislop 0.24.0 では `aislop-python`（`ruff 0.17.5+aislop.2`）が同梱されるため、`ruff` の欠落許可を削除し `{}` とした。
 
 ## 初回 scan の指摘の切り分け
 
@@ -79,14 +78,13 @@ issue の記載（error 13 / warning 33 / info 6）は ruff を入れない環�
 | `packages/dsh-tui-models.mjs` の hardcoded-url | 1（warning 1） | 1 | 受け入れ | Codex のモデル一覧エンドポイントの絶対 URL。環境依存の設定値ではない |
 | `config/spark/namespace_relay.py` の complexity | 3（warning 3） | 3（3 エントリ各 findings 1 件） | 受け入れ | 今回の変更対象外の既存スクリプト。行数・ネストだけを理由に振る舞いを変えない |
 | `packages/dsh-tui-models.mjs` の function-too-long | 1（warning 1） | 1 | 受け入れ | 実行時環境に依存する接着コードの一連の処理。範囲外の分割をしない |
-| `scripts/aislop-check-bootstrap.mjs` の file-too-large | 1（warning 1） | 1 | 受け入れ | j5ik2o/ci の正本の無編集の写しで 510 行。写しは正本とバイト一致させる決まりのためこのリポジトリでは分割できず、分割は正本側の判断 |
 | `scripts/upstream_guard.py` の file-too-large | 1（warning 1） | 1 | 受け入れ | `packages/upstream-guard.nix` が 1 ファイルとして配る Python。分けると配り方（モジュールの探索パス）が変わる（#229） |
 | `config/spark/namespace_relay.py` / `scripts/clean-commit-msg.py` の python-formatting | 2（warning 2） | 2（findings 2 件） | 受け入れ | devShell の ruff が見る既存の Python。裁定により今回の整形は変更対象外。整形したら一覧から消す |
 | `package.json` の knip/skipped（info） | 1（info 1） | 0 | 合否対象外 | `info` は合否に含めない。knip を導入しない判断は下記 |
 
-受け入れ一覧の登録件数は合計 33 件（21 エントリ）。実際の error/warning も 33 件で一致する。
+受け入れ一覧の登録件数は合計 32 件（20 エントリ）。実際の error/warning も 32 件で一致する。
 初回の scan は 31 件だった。`scripts/upstream_guard.py` の file-too-large（#229）と、Pi の拡張を 2 本にしたときの
-`upstream-guard.ts` の hallucinated-import 1 件が加わって 33 件になった。
+`upstream-guard.ts` の hallucinated-import 1 件が加わって 33 件になり、`aislop-check-v12` で `scripts/aislop-check-bootstrap.mjs` が 400 行に収まり `complexity/file-too-large` が自動解消したため 32 件になった。
 
 ### hallucinated-import の再 scan
 
@@ -104,6 +102,8 @@ scan した実測は、hallucinated-import が `config/pi/agent/extensions/conte
 上の記録は 0.20.1 での測りである。aislop 0.22.2 と `aislop-check-v6` に上げたときに、同じ条件で 0.20.1 と 0.22.2 の
 scan を並べると、どちらも error 10・warning 23・info 1、score 48 で、severity と 4 キーで比べた新旧の差は 0 件だった。
 warning は上の記録より 1 件多いが、0.20.1 でも同じ 23 件で、版による差ではない。0.22.2 で失敗したエンジンは無い。
+
+aislop 0.24.0 と `aislop-check-v12` への引き上げでは、新規指摘は 0 件だった。`scripts/aislop-check-bootstrap.mjs` が 400 行に収まったことで `complexity/file-too-large` 1 件が自動解消し、`aislop-python` 同梱により `missingToolsAllowed.ruff` も不要になったため削除した。
 
 ## ruff と knip の判断
 

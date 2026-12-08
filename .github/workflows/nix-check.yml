@@ -206,7 +206,7 @@ jobs:
         run: bash scripts/nix-check-setup-node-path.sh
 
       - name: Verify aislop bootstrap copy
-        uses: j5ik2o/ci/actions/aislop-bootstrap-verify@aislop-check-v8
+        uses: j5ik2o/ci/actions/aislop-bootstrap-verify@aislop-check-v12
 
       - name: Install npm dependencies
         run: npm ci --no-audit --no-fund

@@ -6,9 +6,7 @@
     "lint",
     "security"
   ],
-  "missingToolsAllowed": {
-    "ruff": "npm ci では ruff を導入しない。正規の入口（package.json の check:aislop）は devShell で走らせ、devShell の lintTools が ruff を入れるため採用環境では欠落しない。devShell を使わずに直接起動した場合だけ、aislop の lint/format エンジンは止まらず（skipped:false）missingTools に ruff を記録する。その欠落を許すための理由であり、ruff 側の検査は scripts/lint.sh のゲート 4 が担う。"
-  },
+  "missingToolsAllowed": {},
   "accepted": [
     {
       "reason": "Pi 拡張として Pi の実行時環境が提供する @earendil-works/pi-coding-agent を import する。このリポジトリの root package.json には宣言しない配置（config/mise/mise.toml でグローバル固定）が設計であり、依存追加ではなく実行環境側の責務。",
@@ -288,17 +286,6 @@
           "rule": "python-formatting",
           "file": "scripts/clean-commit-msg.py",
           "message": "Python file is not formatted correctly"
-        }
-      ]
-    },
-    {
-      "reason": "j5ik2o/ci の正本の無編集の写しで 510 行。写しは正本とバイト一致させる決まりのためこのリポジトリでは分割できず、分割は正本側の判断",
-      "findings": [
-        {
-          "engine": "code-quality",
-          "rule": "complexity/file-too-large",
-          "file": "scripts/aislop-check-bootstrap.mjs",
-          "message": "File too large (limit: 400, flagged above 441 lines)"
         }
       ]
     },

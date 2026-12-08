@@ -15,7 +15,7 @@
     "test:aislop": "node scripts/aislop-check-bootstrap.mjs test"
   },
   "devDependencies": {
-    "aislop": "0.22.2",
+    "aislop": "0.24.0",
     "takt": "^0.20.0"
   }
 }
