@@ -18,15 +18,15 @@ const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const readJson = (relativePath) => JSON.parse(readFileSync(join(repoRoot, relativePath), "utf8"));
 const readText = (relativePath) => readFileSync(join(repoRoot, relativePath), "utf8");
 
-// j5ik2o/ci aislop/bootstrap.mjs（aislop-check-v8）の SHA-256。AC1 の固定値。
+// j5ik2o/ci aislop/bootstrap.mjs（aislop-check-v12）の SHA-256。AC1 の固定値。
 const CANONICAL_BOOTSTRAP_SHA256 =
-  "3b9687a00459eb4ee84148eb76350e1e9ddcefe82b734337ee469194d427f57d";
+  "04188dfc7f00c93c2938bba3d3a036ddbb4f16a85b2015dea236b1ab035c7e35";
 
 // j5ik2o/ci aislop/ の ref と3ファイルの SHA-256。AC2 の固定値。
-const CANONICAL_REF = "aislop-check-v8";
+const CANONICAL_REF = "aislop-check-v12";
 const CANONICAL_FILES = {
-  "check-aislop.mjs": "e4d261ba7970e07f2e8c4c5f91bd8ed9d4b7762d5f21f15a0fed72fb92fe4437",
-  "check-aislop.test.mjs": "0af09dbe52df884a005cf1dc4fe334d626e4b36e9b184a18e5914d07c8ab6b22",
+  "check-aislop.mjs": "a577a582a962c804e920cffce7ce41fd1ed6ca7627e34715b37c3c103d44a1c9",
+  "check-aislop.test.mjs": "84456200dc2eb37340505d11f60932b92d6bfaa823de63bcaa4039e81c51de1b",
   "bootstrap.mjs": CANONICAL_BOOTSTRAP_SHA256,
 };
 
@@ -79,12 +79,11 @@ test("受け入れ一覧の engines は実測に現れるエンジンで、archi
   assert.ok(!document.engines.includes("architecture"), "記録の無い architecture を挙げない");
 });
 
-test("missingToolsAllowed は ruff の未導入理由を持つ", () => {
+test("missingToolsAllowed は空（aislop 0.24.0 が aislop-python を同梱するため ruff の欠落を許さない）", () => {
   const document = readAccepted(repoRoot);
   assert.equal(typeof document.missingToolsAllowed, "object");
   assert.ok(document.missingToolsAllowed !== null);
-  assert.ok("ruff" in document.missingToolsAllowed, "ruff の欠落理由がある");
-  assert.match(document.missingToolsAllowed.ruff, /\S/);
+  assert.deepEqual(document.missingToolsAllowed, {});
 });
 
 test("除外は取り込み済みの 3 ディレクトリだけを .aislop/config.yml に書く", () => {
@@ -105,7 +104,7 @@ test("除外範囲は lint/vendored-paths.txt の root: と一致する", () => 
 
 test("package.json の devDependencies は aislop を固定版で宣言する", () => {
   const { devDependencies } = readJson("package.json");
-  assert.equal(devDependencies.aislop, "0.22.2");
+  assert.equal(devDependencies.aislop, "0.24.0");
 });
 
 test("package.json の scripts は check:aislop と test:aislop を bootstrap 経由で定義する", () => {
@@ -117,11 +116,11 @@ test("package.json の scripts は check:aislop と test:aislop を bootstrap �
   assert.equal(scripts["test:aislop"], "node scripts/aislop-check-bootstrap.mjs test");
 });
 
-test("package-lock.json は lockfileVersion 3 で aislop 0.22.2 を記録する", () => {
+test("package-lock.json は lockfileVersion 3 で aislop 0.24.0 を記録する", () => {
   const lock = readJson("package-lock.json");
   assert.equal(lock.lockfileVersion, 3);
-  assert.equal(lock.packages[""].devDependencies.aislop, "0.22.2");
-  assert.equal(lock.packages["node_modules/aislop"].version, "0.22.2");
+  assert.equal(lock.packages[""].devDependencies.aislop, "0.24.0");
+  assert.equal(lock.packages["node_modules/aislop"].version, "0.24.0");
   assert.equal(lock.packages["node_modules/aislop"].dev, true);
 });
 
