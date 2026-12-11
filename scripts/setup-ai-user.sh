@@ -42,39 +42,58 @@ if [[ ${#missing[@]} -gt 0 ]]; then
 fi
 
 # --- ユーザー -------------------------------------------------------------
-if getent passwd "$AI_USER" >/dev/null; then
-  for group in $(id -nG "$AI_USER"); do
-    case "$group" in
-      sudo | wheel | admin | docker)
-        die "$AI_USER が $group グループにいる。検証用ユーザーに特権を持たせないので、外してから走らせ直す"
-        ;;
-    esac
-  done
-else
+if ! getent passwd "$AI_USER" >/dev/null; then
   useradd --create-home --shell /bin/bash "$AI_USER"
 fi
+
+# --- 特権を持たないこと（鍵を入れる前に確かめる） --------------------------
+for group in $(id -nG "$AI_USER"); do
+  case "$group" in
+    sudo | wheel | admin | docker)
+      die "$AI_USER が $group グループにいる。検証用ユーザーに特権を持たせないので、外してから走らせ直す"
+      ;;
+  esac
+done
+
+# グループを通さず sudoers に直接書かれた権限も見る
+if command -v sudo >/dev/null 2>&1; then
+  sudo_rules=$(LC_ALL=C sudo -n -l -U "$AI_USER" 2>&1) || true
+  if [[ "$sudo_rules" != *"is not allowed to run sudo"* ]]; then
+    die "$AI_USER が sudo を使える（sudo -l -U $AI_USER の結果を見て、sudoers から外してから走らせ直す）"
+  fi
+fi
+
+# --- subuid / subgid ------------------------------------------------------
+# rootless Docker はユーザーごとに 65536 個以上の subordinate ID を要る
+for file in "$SUBUID_FILE" "$SUBGID_FILE"; do
+  if ! awk -F: -v u="$AI_USER" '$1 == u && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ && $3 >= 65536 { ok = 1 } END { exit !ok }' "$file" 2>/dev/null; then
+    die "$file に $AI_USER の 65536 個以上の範囲がない。usermod --add-subuids / --add-subgids で割り当てる"
+  fi
+done
 
 home=$(getent passwd "$AI_USER" | cut -d: -f6)
 [[ -n "$home" && -d "$home" ]] || die "$AI_USER のホームディレクトリがない: $home"
 
 # --- authorized_keys ------------------------------------------------------
-ssh_dir="$home/.ssh"
-auth_keys="$ssh_dir/authorized_keys"
-mkdir -p "$ssh_dir"
-touch "$auth_keys"
-if ! grep -qxF "$key" "$auth_keys"; then
-  printf '%s\n' "$key" >>"$auth_keys"
-fi
-chmod 700 "$ssh_dir"
-chmod 600 "$auth_keys"
-chown "$AI_USER:" "$ssh_dir" "$auth_keys"
-
-# --- subuid / subgid と linger ---------------------------------------------
-for file in "$SUBUID_FILE" "$SUBGID_FILE"; do
-  if ! grep -q "^$AI_USER:" "$file" 2>/dev/null; then
-    die "$file に $AI_USER の範囲がない。usermod --add-subuids / --add-subgids で 65536 個以上を割り当てる"
+# ai の権限で書く。ai は自分のホームの中身を差し替えられる（例: authorized_keys を
+# /etc/passwd へのシンボリックリンクにする）ので、root がそこをたどってはいけない。
+install_key() {
+  local ssh_dir="$1/.ssh" key=$2
+  local auth_keys="$ssh_dir/authorized_keys"
+  umask 077
+  mkdir -p "$ssh_dir"
+  chmod 700 "$ssh_dir"
+  touch "$auth_keys"
+  chmod 600 "$auth_keys"
+  if ! grep -qxF -- "$key" "$auth_keys"; then
+    # 末尾に改行の無いファイルへ足すと、既存の行とつながって鍵が効かない
+    if [[ -s "$auth_keys" && -n "$(tail -c 1 "$auth_keys")" ]]; then
+      printf '\n' >>"$auth_keys"
+    fi
+    printf '%s\n' "$key" >>"$auth_keys"
   fi
-done
+}
+runuser -u "$AI_USER" -- bash -c "set -euo pipefail; $(declare -f install_key); install_key \"\$@\"" _ "$home" "$key"
 
 # ログアウト中も ai の systemd を動かし、rootless デーモンを起動時から上げる
 loginctl enable-linger "$AI_USER"

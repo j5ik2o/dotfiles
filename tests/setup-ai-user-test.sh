@@ -30,7 +30,7 @@ check() {
 
 real="$root/real"
 mkdir -p "$real"
-for tool in bash env grep cut mkdir touch chmod cat; do
+for tool in bash env grep cut mkdir touch chmod cat awk tail; do
   ln -s "$(command -v "$tool")" "$real/$tool"
 done
 
@@ -57,7 +57,29 @@ mkdir -p "$FAKE_ROOT/home/$user"
 printf '%s:x:1001:1001::%s:/bin/bash\n' "$user" "$FAKE_ROOT/home/$user" >>"$FAKE_ROOT/passwd"
 EOF
 
-for cmd in chown loginctl usermod sudo newuidmap dockerd-rootless-setuptool.sh; do
+# sudo -l -U は FAKE_SUDO_RULES を返す。それ以外の sudo は呼ばれた記録だけ残す。
+cat >"$fake/sudo" <<'EOF'
+#!/usr/bin/env bash
+case " $* " in
+  *" -l "*)
+    printf '%s\n' "${FAKE_SUDO_RULES:-User ai is not allowed to run sudo on host.}"
+    exit 0
+    ;;
+esac
+printf 'sudo %s\n' "$*" >>"$FAKE_ROOT/log"
+EOF
+
+# runuser -u ai -- cmd... を記録して、cmd をそのまま走らせる。
+# FAKE_RUNUSER_DENY=1 のときは走らせない（ai の権限では書けない状況の代わり）。
+cat >"$fake/runuser" <<'EOF'
+#!/usr/bin/env bash
+printf 'runuser %s %s\n' "$1" "$2" >>"$FAKE_ROOT/log"
+shift 3
+if [ "${FAKE_RUNUSER_DENY:-0}" = 1 ]; then exit 1; fi
+exec "$@"
+EOF
+
+for cmd in chown loginctl usermod newuidmap dockerd-rootless-setuptool.sh; do
   cat >"$fake/$cmd" <<EOF
 #!/usr/bin/env bash
 printf '%s %s\n' "$cmd" "\$*" >>"\$FAKE_ROOT/log"
@@ -79,7 +101,8 @@ reset_state() {
 
 run() {
   env -i PATH="$fake:$real" FAKE_ROOT="$root" FAKE_UID="${FAKE_UID:-0}" \
-    FAKE_GROUPS="${FAKE_GROUPS:-ai}" \
+    FAKE_GROUPS="${FAKE_GROUPS:-ai}" FAKE_SUDO_RULES="${FAKE_SUDO_RULES:-}" \
+    FAKE_RUNUSER_DENY="${FAKE_RUNUSER_DENY:-0}" \
     SUBUID_FILE="$root/subuid" SUBGID_FILE="$root/subgid" \
     bash "$script" "$@" >"$root/out" 2>&1
 }
@@ -97,7 +120,8 @@ check "ai を作る" grep -q '^useradd --create-home --shell /bin/bash ai$' "$ro
 check "authorized_keys に鍵が入る" grep -qxF "$key_line" "$auth"
 check ".ssh は 700" test "$(mode_of "$root/home/ai/.ssh")" = 700
 check "authorized_keys は 600" test "$(mode_of "$auth")" = 600
-check "所有者を ai にする" grep -q "^chown ai: .*authorized_keys$" "$root/log"
+check "鍵は ai の権限で書く" grep -q '^runuser -u ai$' "$root/log"
+check "root の権限で chown しない" bash -c "! grep -q '^chown ' '$root/log'"
 check "linger を有効にする" grep -q '^loginctl enable-linger ai$' "$root/log"
 check "docker グループにも sudo にも触れない" bash -c "! grep -Eq '^(usermod|sudo) ' '$root/log'"
 check "次の手順を示す" grep -q 'dockerd-rootless-setuptool.sh install' "$root/out"
@@ -116,6 +140,21 @@ check "既存のユーザーで成功する" run "$root/key.pub"
 check "既存の鍵を残す" grep -qxF 'ssh-ed25519 AAAAexisting other@host' "$auth"
 check "新しい鍵を足す" grep -qxF "$key_line" "$auth"
 
+# --- 末尾に改行の無い authorized_keys ------------------------------------
+reset_state
+mkdir -p "$root/home/ai/.ssh"
+printf 'ai:x:1001:1001::%s:/bin/bash\n' "$root/home/ai" >"$root/passwd"
+printf 'ssh-ed25519 AAAAnonewline other@host' >"$auth"
+check "改行の無いファイルでも成功する" run "$root/key.pub"
+check "既存の行をつなげずに残す" grep -qxF 'ssh-ed25519 AAAAnonewline other@host' "$auth"
+check "新しい鍵を別の行に足す" grep -qxF "$key_line" "$auth"
+
+# --- root は ai のホームに書かない ----------------------------------------
+reset_state
+FAKE_RUNUSER_DENY=1 run "$root/key.pub"
+check "ai の権限で書けなければ失敗する" test $? -ne 0
+check "root の権限では authorized_keys を作らない" test ! -e "$auth"
+
 # --- 断るとき -------------------------------------------------------------
 reset_state
 FAKE_UID=1000 run "$root/key.pub"
@@ -130,6 +169,12 @@ for group in sudo wheel admin docker; do
   check "$group グループの ai を断る" test $? -ne 0
   check "$group グループのときは鍵を入れない" test ! -e "$auth"
 done
+
+reset_state
+FAKE_SUDO_RULES='User ai may run the following commands on host:
+    (ALL) NOPASSWD: ALL' run "$root/key.pub"
+check "sudoers で直接 sudo を持つ ai を断る" test $? -ne 0
+check "sudo を持つときは鍵を入れない" test ! -e "$auth"
 
 reset_state
 printf '%s\n' '-----BEGIN OPENSSH PRIVATE KEY-----' 'b3BlbnNzaC1rZXktdjEAAAAA' \
@@ -157,6 +202,17 @@ reset_state
 run "$root/key.pub"
 check "subuid に範囲がなければ断る" test $? -ne 0
 check "subuid がなければ linger を有効にしない" bash -c "! grep -q '^loginctl' '$root/log'"
+check "subuid がなければ鍵を入れない" test ! -e "$auth"
+
+reset_state
+printf 'ai:100000:1\n' >"$root/subgid"
+run "$root/key.pub"
+check "subgid が 65536 個に足りなければ断る" test $? -ne 0
+
+reset_state
+printf 'ai:abc:65536\n' >"$root/subuid"
+run "$root/key.pub"
+check "subuid の形が崩れていれば断る" test $? -ne 0
 
 if [ "$failures" -ne 0 ]; then
   printf '%d 件失敗\n' "$failures" >&2
