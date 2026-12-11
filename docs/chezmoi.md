@@ -54,7 +54,7 @@ dotfiles/chezmoi/
 AMD 機（`j5ik2o-desktop`, 10.0.1.160）では、検証を `ai` ユーザーで走らせます。`ai` は sudo を持たず、docker グループにも入れません。Docker は `ai` の rootless デーモンで使います。
 
 1. Mac の `~/.ssh/id_ed25519_ai.pub` を AMD 機へ送ります（例: `scp ~/.ssh/id_ed25519_ai.pub j5ik2o-desktop:/tmp/`）。
-2. AMD 機で `sudo bash scripts/setup-ai-user.sh /tmp/id_ed25519_ai.pub` を走らせます。`ai` の作成、`authorized_keys` への鍵の追加、linger の有効化をします。何度走らせても同じ状態になります。`uidmap` と `docker-ce-rootless-extras` が無いときは、入れるパッケージを示して止まります。
+2. AMD 機で `sudo bash scripts/setup-ai-user.sh /tmp/id_ed25519_ai.pub` を走らせます。`ai` の作成、`authorized_keys` への鍵の追加、linger の有効化をします。何度走らせても同じ状態になります。`docker-ce`・`docker-ce-cli`・`uidmap`・`docker-ce-rootless-extras` のどれかが無いときは、入れるパッケージを示して止まります。
 3. Mac から `ssh j5ik2o-desktop-ai dockerd-rootless-setuptool.sh install` を走らせます。システムの dockerd が動いているときは `--force` を付けます。`sudo -u ai` や `su` では `ai` の systemd が見えないので、ssh で入って走らせます。
 
 ## ~/.ssh の整理方針

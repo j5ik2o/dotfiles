@@ -79,7 +79,7 @@ if [ "${FAKE_RUNUSER_DENY:-0}" = 1 ]; then exit 1; fi
 exec "$@"
 EOF
 
-for cmd in chown loginctl usermod newuidmap dockerd-rootless-setuptool.sh; do
+for cmd in chown loginctl usermod newuidmap dockerd docker dockerd-rootless-setuptool.sh; do
   cat >"$fake/$cmd" <<EOF
 #!/usr/bin/env bash
 printf '%s %s\n' "$cmd" "\$*" >>"\$FAKE_ROOT/log"
@@ -196,6 +196,18 @@ check "uidmap がなければ入れるパッケージを示す" grep -q 'uidmap'
 check "uidmap がなければ ai を作らない" test ! -s "$root/log"
 printf '#!/usr/bin/env bash\n' >"$fake/newuidmap"
 chmod +x "$fake/newuidmap"
+
+for pair in dockerd:docker-ce docker:docker-ce-cli; do
+  cmd=${pair%%:*}
+  pkg=${pair#*:}
+  reset_state
+  mv "$fake/$cmd" "$root/$cmd.saved"
+  run "$root/key.pub"
+  check "$cmd がなければ断る" test $? -ne 0
+  check "$cmd がなければ $pkg を示す" grep -q " $pkg" "$root/out"
+  check "$cmd がなければ ai を作らない" test ! -s "$root/log"
+  mv "$root/$cmd.saved" "$fake/$cmd"
+done
 
 reset_state
 : >"$root/subuid"

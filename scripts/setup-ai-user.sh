@@ -34,7 +34,10 @@ key_pattern='^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@
 [[ "$key" =~ $key_pattern ]] || die "公開鍵の 1 行に見えない（秘密鍵を渡していないか確かめる）: $key_file"
 
 # --- rootless Docker の前提（何も変える前に確かめる） -----------------------
+# docker-ce-rootless-extras は dockerd と docker の CLI を含まないので、別に確かめる
 missing=()
+command -v dockerd >/dev/null 2>&1 || missing+=(docker-ce)
+command -v docker >/dev/null 2>&1 || missing+=(docker-ce-cli)
 command -v newuidmap >/dev/null 2>&1 || missing+=(uidmap)
 command -v dockerd-rootless-setuptool.sh >/dev/null 2>&1 || missing+=(docker-ce-rootless-extras)
 if [[ ${#missing[@]} -gt 0 ]]; then
