@@ -32,7 +32,8 @@ dotfiles/chezmoi/
 | `id_rsa_github` | 個人 GitHub (`j5ik2o.github.com`) | `SSH id_rsa_github` |
 | `id_rsa_precena` | 法人 GitHub (`precena.github.com`) | `SSH id_rsa_precena` |
 | `id_ed25519_reg9phak` | GitHub (`reg9phak.github.com`) | `SSH id_ed25519_reg9phak` |
-| `id_ed25519_lan` | 自宅 LAN (`vega-nas`, `softether-vpn`, LAN 内の Mac) | `SSH id_ed25519_lan` |
+| `id_ed25519_lan` | 自宅 LAN (`vega-nas`, `softether-vpn`, `j5ik2o-desktop`, LAN 内の Mac) | `SSH id_ed25519_lan` |
+| `id_ed25519_ai` | AMD 機の検証専用ユーザー ai (`j5ik2o-desktop-ai`) | `SSH id_ed25519_ai` |
 | `id_ed25519_dgx` | DGX Spark / CRS (`spark1`〜`spark4`, `crs812`) | `SSH id_ed25519_dgx` |
 | `id_ed25519_forgejo` | Forgejo (`forgejo`) | `SSH id_ed25519_forgejo` |
 | `google_compute_engine` | gcloud の既定鍵 | `SSH google_compute_engine` |
@@ -47,6 +48,14 @@ dotfiles/chezmoi/
 2. `ssh-keygen -F 10.0.1.53` で接続元の登録を確認します。古い鍵が残っている場合は、サーバーの管理コンソールで鍵変更の経緯を確認してください。正当性を確認できない場合は、この手順を中断します。正当な変更と確認できたら、`ssh-keygen -R 10.0.1.53` で旧登録を削除します。同じ行に別のホスト名が併記されている場合は、そのホストの登録を別行に残してから削除してください。
 3. 接続元の `~/.ssh/known_hosts` に `10.0.1.53 ssh-ed25519 <公開鍵の本体>` の形式で、管理コンソールで確認した鍵を登録します。同じ鍵が登録済みであれば追記は不要です。
 4. サーバー側の `j5ik2o` アカウントに LAN 用公開鍵が登録されていることを確認し、`ssh -o BatchMode=yes minecraft-server 'id -un; hostname'` で接続を試します。
+
+### AMD 機の検証専用ユーザー `ai`
+
+AMD 機（`j5ik2o-desktop`, 10.0.1.160）では、検証を `ai` ユーザーで走らせます。`ai` は sudo を持たず、docker グループにも入れません。Docker は `ai` の rootless デーモンで使います。
+
+1. Mac の `~/.ssh/id_ed25519_ai.pub` を AMD 機へ送ります（例: `scp ~/.ssh/id_ed25519_ai.pub j5ik2o-desktop:/tmp/`）。
+2. AMD 機で `sudo bash scripts/setup-ai-user.sh /tmp/id_ed25519_ai.pub` を走らせます。`ai` の作成、`authorized_keys` への鍵の追加、linger の有効化をします。何度走らせても同じ状態になります。`docker-ce`・`docker-ce-cli`・`uidmap`・`docker-ce-rootless-extras` のどれかが無いときは、入れるパッケージを示して止まります。
+3. Mac から `ssh j5ik2o-desktop-ai dockerd-rootless-setuptool.sh install` を走らせます。システムの dockerd が動いているときは `--force` を付けます。`sudo -u ai` や `su` では `ai` の systemd が見えないので、ssh で入って走らせます。
 
 ## ~/.ssh の整理方針
 

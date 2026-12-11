@@ -52,6 +52,19 @@ Host vega-nas
   IdentitiesOnly yes
   IdentityFile ~/.ssh/id_ed25519_lan
 
+# AMD の Linux 機（hosts/j5ik2o-desktop.nix）。j5ik2o は管理用、ai は検証の実行専用（sudo なし）
+Host j5ik2o-desktop
+  HostName 10.0.1.160
+  User j5ik2o
+  IdentitiesOnly yes
+  IdentityFile ~/.ssh/id_ed25519_lan
+
+Host j5ik2o-desktop-ai
+  HostName 10.0.1.160
+  User ai
+  IdentitiesOnly yes
+  IdentityFile ~/.ssh/id_ed25519_ai
+
 Host forgejo
   HostName 10.0.1.30
   Port 2222
