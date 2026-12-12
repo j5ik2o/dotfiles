@@ -77,10 +77,17 @@ let
       });
       # macOS の Nix sandbox で OCI layer の特殊権限ビット保持テストが失敗するためテストをスキップ
       # あわせて libz-ng-sys のビルドに必要な cmake を補う (nixpkgs 側の nativeBuildInputs から欠落)
+      # macOS の Secure Transport (native-tls) は TLS 1.3 に非対応で tuf-repo-cdn.sigstore.dev との
+      # ハンドシェイクに失敗するため、default features を外して rustls でビルドする
       mise = prev.mise.overrideAttrs (old: {
         doCheck = false;
         nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ final.cmake ];
         dontUseCmakeConfigure = true;
+        cargoBuildNoDefaultFeatures = true;
+        cargoBuildFeatures = [
+          "rustls-native-roots"
+          "vfox/vendored-lua"
+        ];
       });
     };
 
