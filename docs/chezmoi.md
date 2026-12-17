@@ -32,8 +32,8 @@ dotfiles/chezmoi/
 | `id_rsa_github` | 個人 GitHub (`j5ik2o.github.com`) | `SSH id_rsa_github` |
 | `id_rsa_precena` | 法人 GitHub (`precena.github.com`) | `SSH id_rsa_precena` |
 | `id_ed25519_reg9phak` | GitHub (`reg9phak.github.com`) | `SSH id_ed25519_reg9phak` |
-| `id_ed25519_lan` | 自宅 LAN (`vega-nas`, `softether-vpn`, `j5ik2o-desktop`, LAN 内の Mac) | `SSH id_ed25519_lan` |
-| `id_ed25519_ai` | AMD 機の検証専用ユーザー ai (`j5ik2o-desktop-ai`) | `SSH id_ed25519_ai` |
+| `id_ed25519_lan` | 自宅 LAN (`vega-nas`, `softether-vpn`, `j5ik2o-desktop`, `j5ik2o-amd-linux-2`, LAN 内の Mac) | `SSH id_ed25519_lan` |
+| `id_ed25519_ai` | AMD 機の検証専用ユーザー ai (`j5ik2o-desktop-ai`, `j5ik2o-amd-linux-2-ai`) | `SSH id_ed25519_ai` |
 | `id_ed25519_dgx` | DGX Spark / CRS (`spark1`〜`spark4`, `crs812`) | `SSH id_ed25519_dgx` |
 | `id_ed25519_forgejo` | Forgejo (`forgejo`) | `SSH id_ed25519_forgejo` |
 | `google_compute_engine` | gcloud の既定鍵 | `SSH google_compute_engine` |
@@ -51,7 +51,7 @@ dotfiles/chezmoi/
 
 ### AMD 機の検証専用ユーザー `ai`
 
-AMD 機（`j5ik2o-desktop`, 10.0.1.160）では、検証を `ai` ユーザーで走らせます。`ai` は sudo を持たず、docker グループにも入れません。Docker は `ai` の rootless デーモンで使います。
+AMD 機（`j5ik2o-desktop` 10.0.1.160、`j5ik2o-amd-linux-2` 10.0.1.162）では、検証を `ai` ユーザーで走らせます。`ai` は sudo を持たず、docker グループにも入れません。Docker は `ai` の rootless デーモンで使います。
 
 1. Mac の `~/.ssh/id_ed25519_ai.pub` を AMD 機へ送ります（例: `scp ~/.ssh/id_ed25519_ai.pub j5ik2o-desktop:/tmp/`）。
 2. AMD 機で `sudo bash scripts/setup-ai-user.sh /tmp/id_ed25519_ai.pub` を走らせます。`ai` の作成、`authorized_keys` への鍵の追加、linger の有効化をします。何度走らせても同じ状態になります。`docker-ce`・`docker-ce-cli`・`uidmap`・`docker-ce-rootless-extras` のどれかが無いときは、入れるパッケージを示して止まります。
