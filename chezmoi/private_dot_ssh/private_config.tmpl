@@ -65,6 +65,19 @@ Host j5ik2o-desktop-ai
   IdentitiesOnly yes
   IdentityFile ~/.ssh/id_ed25519_ai
 
+# AMD の Linux CI 機。j5ik2o は管理用、ai は検証の実行専用（sudo なし）
+Host j5ik2o-amd-linux-2
+  HostName 10.0.1.162
+  User j5ik2o
+  IdentitiesOnly yes
+  IdentityFile ~/.ssh/id_ed25519_lan
+
+Host j5ik2o-amd-linux-2-ai
+  HostName 10.0.1.162
+  User ai
+  IdentitiesOnly yes
+  IdentityFile ~/.ssh/id_ed25519_ai
+
 Host forgejo
   HostName 10.0.1.30
   Port 2222
