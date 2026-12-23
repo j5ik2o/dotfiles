@@ -51,7 +51,7 @@ dotfiles/chezmoi/
 
 ### AMD 機の検証専用ユーザー `ai`
 
-AMD 機（`j5ik2o-desktop` 10.0.1.160、`j5ik2o-amd-linux-2` 10.0.1.162）では、検証を `ai` ユーザーで走らせます。`ai` は sudo を持たず、docker グループにも入れません。Docker は `ai` の rootless デーモンで使います。
+AMD 機（`j5ik2o-desktop` 10.0.1.158、`j5ik2o-amd-linux-2` 10.0.1.162）では、検証を `ai` ユーザーで走らせます。`ai` は sudo を持たず、docker グループにも入れません。Docker は `ai` の rootless デーモンで使います。
 
 1. Mac の `~/.ssh/id_ed25519_ai.pub` を対象の AMD 機へ送ります（`j5ik2o-desktop` なら `scp ~/.ssh/id_ed25519_ai.pub j5ik2o-desktop:/tmp/`、`j5ik2o-amd-linux-2` なら `scp ~/.ssh/id_ed25519_ai.pub j5ik2o-amd-linux-2:/tmp/`）。
 2. AMD 機で `sudo bash scripts/setup-ai-user.sh /tmp/id_ed25519_ai.pub` を走らせます。`ai` の作成、`authorized_keys` への鍵の追加、linger の有効化をします。何度走らせても同じ状態になります。`docker-ce`・`docker-ce-cli`・`uidmap`・`docker-ce-rootless-extras` のどれかが無いときは、入れるパッケージを示して止まります。

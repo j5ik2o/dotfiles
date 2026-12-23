@@ -199,6 +199,7 @@ check-update:
 test-activation:
 	bash tests/install-muse-test.sh
 	bash tests/setup-ai-user-test.sh
+	bash tests/update-hosts-entry-test.sh
 	$(LINT_SHELL) bash tests/mise-shims-path-test.sh
 	bash tests/commit-subject-check-test.sh
 	bash tests/nix-check-node-test.sh
