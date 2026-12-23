@@ -1,4 +1,4 @@
-{ ... }:
+{ pkgs, ... }:
 
 {
   # ============================================================
@@ -83,14 +83,8 @@
   # Homebrew クリーンアップ戦略
   homebrew.onActivation.cleanup = "zap";
 
-  # /etc/hosts 更新
+  # /etc/hosts 更新（本体は scripts/update-hosts-entry.sh）
   system.activationScripts.hostsEntry.text = ''
-    set -euo pipefail
-    if /usr/bin/grep -qE '^10\.0\.1\.160[[:space:]]+j5ik2o-desktop$' /etc/hosts; then
-      /usr/bin/sed -i "" -E '/^10\.0\.1\.160[[:space:]]+j5ik2o-desktop$/d' /etc/hosts
-    fi
-    if ! /usr/bin/grep -qE '^10\.0\.1\.158[[:space:]]+j5ik2o-desktop$' /etc/hosts; then
-      echo "10.0.1.158 j5ik2o-desktop" >> /etc/hosts
-    fi
+    ${pkgs.bash}/bin/bash ${../../scripts/update-hosts-entry.sh} /etc/hosts j5ik2o-desktop 10.0.1.158 10.0.1.160
   '';
 }
