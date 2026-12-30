@@ -94,24 +94,32 @@ Host spark1
   User spark
   IdentitiesOnly yes
   IdentityFile ~/.ssh/id_ed25519_dgx
+  ServerAliveInterval 30
+  ServerAliveCountMax 3
 
 Host spark2
   HostName 10.0.1.61
   User spark
   IdentitiesOnly yes
   IdentityFile ~/.ssh/id_ed25519_dgx
+  ServerAliveInterval 30
+  ServerAliveCountMax 3
 
 Host spark3
   HostName 10.0.1.62
   User spark
   IdentitiesOnly yes
   IdentityFile ~/.ssh/id_ed25519_dgx
+  ServerAliveInterval 30
+  ServerAliveCountMax 3
 
 Host spark4
   HostName 10.0.1.63
   User spark
   IdentitiesOnly yes
   IdentityFile ~/.ssh/id_ed25519_dgx
+  ServerAliveInterval 30
+  ServerAliveCountMax 3
 
 Host crs812
   HostName 10.0.1.64
